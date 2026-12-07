@@ -50,8 +50,8 @@ func WriteLyrics(ctx context.Context, src any, song jellyfin.Song, path string, 
 // StopReason tells a failure the whole sync shares from one of this song's own (an HTTP error, or
 // jellyfin.CodeGone, not found): ErrOffline (no answer, or a proxy's answer that the
 // server is down, wrapping err), ErrCardFull, ErrRefused (wrapping err) for an answer about the
-// account: the sign-in (40-44) or downloads turned off for it (50, R39), or err itself for any other
-// card error (read-only, EIO). nil for the song's own.
+// account: the sign-in (40-44, or none left: ErrSignedOut) or downloads turned off for it (50, R39),
+// or err itself for any other card error (read-only, EIO). nil for the song's own.
 func StopReason(err error) error {
 	var ae *jellyfin.APIError
 	var ne net.Error
@@ -62,7 +62,7 @@ func StopReason(err error) error {
 		return ErrCardFull
 	case errors.As(err, &pe) || errors.As(err, &le): // before net.Error: an errno is one
 		return err
-	case errors.Is(err, jellyfin.ErrAuth) || errors.As(err, &ae) && ae.Code >= 40 && ae.Code <= 50:
+	case errors.Is(err, jellyfin.ErrAuth) || errors.Is(err, ErrSignedOut) || errors.As(err, &ae) && ae.Code >= 40 && ae.Code <= 50:
 		return fmt.Errorf("%w: %w", ErrRefused, err)
 	case errors.As(err, &ae):
 		if ae.HTTP == 0 || serverDown(ae.HTTP) {

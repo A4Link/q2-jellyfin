@@ -1992,7 +1992,7 @@ func TestRefreshRecords(t *testing.T) {
 	put(t, from, "a")
 	(&library.Manifest{Songs: map[string]*library.Entry{"a": {ID: "a", Path: from, Quality: "original", Size: 1,
 		Items: []string{"playlist:p1"}, Meta: library.MetaKey(s, "original")}}}).Save(root, root+"/.jellyfin/manifest.json")
-	if err := r.Refresh([]plan.Want{{Song: s, Quality: "original", Path: from, Items: []string{"album:al"}}}); err != nil {
+	if err := r.Refresh(plan.Plan{Keep: []plan.Want{{Song: s, Quality: "original", Path: from, Items: []string{"album:al"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if e := manifest(t, root).Songs["a"]; !reflect.DeepEqual(e.Items, []string{"album:al"}) {
@@ -2002,10 +2002,10 @@ func TestRefreshRecords(t *testing.T) {
 	f.block["bb"] = make(chan struct{})
 	r.Start(plan.Plan{Add: []plan.Want{b}, Rename: []plan.Move{{From: from, To: to, ID: "a"}},
 		Keep: []plan.Want{{Song: moved, Quality: "original", Path: to, Items: []string{"album:al"}}}})
-	if err := r.Refresh(nil); err != nil {
+	if err := r.Refresh(plan.Plan{Add: []plan.Want{b}}); err != nil { // a plan with changes, none kept
 		t.Fatal("nothing to refresh:", err)
 	}
-	if err := r.Refresh([]plan.Want{{Song: s, Quality: "original", Path: from}}); !errors.Is(err, ErrBusy) {
+	if err := r.Refresh(plan.Plan{Keep: []plan.Want{{Song: s, Quality: "original", Path: from}}}); !errors.Is(err, ErrBusy) {
 		t.Fatal("refresh while running:", err)
 	}
 	close(f.block["bb"])
@@ -2901,5 +2901,262 @@ func TestDropMissingForgetsGonePlaylist(t *testing.T) {
 	}
 	if s := manifest(t, root).PlaylistSums; s["Mix"] != "" || s["Other"] != "2" {
 		t.Errorf("sums %v", s)
+	}
+}
+
+// A run records which items the card holds whole, empty ones too, and whether it got every song it
+// planned (C38, C39): a stop leaves the item it fetched for out and Unfinished set, a song that
+// failed keeps its item out, and a run to its end lists every item.
+func TestRunRecordsSynced(t *testing.T) {
+	f, r, root := setup(t)
+	a, x := want(root, "a", "original"), want(root, "x", "original")
+	x.Items = []string{"album:ax"}
+	items := []string{"album:al", "album:ax", "playlist:empty"}
+	(&library.Manifest{Synced: []string{"album:al", "playlist:old"}}).Save(root, root+"/.jellyfin/manifest.json")
+	f.block["x"] = make(chan struct{})
+	r.Start(plan.Plan{Add: []plan.Want{a, x}, Items: items})
+	for r.Snapshot().Done == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// playlist:old, out of the plan, goes too: its songs may be removed before a stop (review 1207 P1-3)
+	r.Pause()
+	// playlist:empty, with nothing due, is whole from the start (review 1207 P2-1)
+	if m := manifest(t, root); !m.Unfinished || !slices.Equal(m.Synced, []string{"playlist:empty"}) {
+		t.Fatalf("stopped: %v %q", m.Unfinished, m.Synced)
+	}
+	f.mu.Lock()
+	f.status["x"] = 404
+	f.mu.Unlock()
+	close(f.block["x"])
+	r.Resume()
+	if s := wait(t, r); s.State != "done" || s.Failed != 1 {
+		t.Fatalf("%+v", s)
+	}
+	if m := manifest(t, root); !m.Unfinished || !slices.Equal(m.Synced, []string{"album:al", "playlist:empty"}) {
+		t.Fatalf("failed song: %v %q", m.Unfinished, m.Synced)
+	}
+	f.mu.Lock()
+	delete(f.status, "x")
+	f.mu.Unlock()
+	r.RetryFailed()
+	if s := wait(t, r); s.State != "done" || s.Failed != 0 {
+		t.Fatalf("retry %+v", s)
+	}
+	if m := manifest(t, root); m.Unfinished || !slices.Equal(m.Synced, items) {
+		t.Fatalf("done: %v %q", m.Unfinished, m.Synced)
+	}
+}
+
+// A stop before the keep phase leaves out an item the plan gives a song already on the card that
+// isn't recorded for it yet: until the keep phase it has songs missing. The item the song is
+// recorded for, with nothing due, stays whole (review 1207 P2-1).
+func TestStopLeavesItemOfKeptSongOut(t *testing.T) {
+	f, r, root := setup(t)
+	a, k, x := want(root, "a", "original"), want(root, "k", "original"), want(root, "x", "original")
+	put(t, k.Path, string(data("k")))
+	a.Items, k.Items, x.Items = []string{"album:ax"}, []string{"album:al", "playlist:p"}, []string{"album:ax"}
+	(&library.Manifest{Songs: map[string]*library.Entry{"k": {ID: "k", Path: k.Path, Quality: "original",
+		Size: k.Bytes, Items: []string{"album:al"}}}}).Save(root, root+"/.jellyfin/manifest.json")
+	f.block["x"] = make(chan struct{})
+	items := []string{"album:al", "album:ax", "playlist:p"}
+	r.Start(plan.Plan{Add: []plan.Want{a, x}, Keep: []plan.Want{k}, Items: items})
+	for r.Snapshot().Done == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	r.Pause()
+	if m := manifest(t, root); !m.Unfinished || !slices.Equal(m.Synced, []string{"album:al"}) {
+		t.Fatalf("stopped: %v %q", m.Unfinished, m.Synced)
+	}
+	close(f.block["x"])
+	r.Resume()
+	if s := wait(t, r); s.State != "done" || s.Failed != 0 {
+		t.Fatalf("%+v", s)
+	}
+	if m := manifest(t, root); m.Unfinished || !slices.Equal(m.Synced, items) {
+		t.Fatalf("done: %v %q", m.Unfinished, m.Synced)
+	}
+}
+
+// A song renamed (its tags changed) and added to a playlist in one sync whose rename fails (its file
+// is gone): it isn't where the plan puts it, and the keep phase can't record it for the playlist,
+// so the run ends Unfinished with both its items left out. A kept song whose tags alone changed
+// keeps its item whole (review 1207 P3-3).
+func TestFailedRenameLeavesItemOut(t *testing.T) {
+	_, r, root := setup(t)
+	w, k := want(root, "r", "original"), want(root, "k", "original")
+	k.Items = []string{"album:k"}
+	put(t, k.Path, string(data("k")))
+	from := root + "/Jellyfin/Old/x/01 - r.flac"
+	(&library.Manifest{Songs: map[string]*library.Entry{
+		"r": {ID: "r", Path: from, Quality: "original", Size: w.Bytes, Items: []string{"album:al"}},
+		"k": {ID: "k", Path: k.Path, Quality: "original", Size: k.Bytes, Items: k.Items, Meta: "old tags"},
+	}}).Save(root, root+"/.jellyfin/manifest.json")
+	w.Items = []string{"album:al", "playlist:p"}
+	r.Start(plan.Plan{Rename: []plan.Move{{From: from, To: w.Path, ID: "r"}}, Keep: []plan.Want{w, k},
+		Items: []string{"album:al", "album:k", "playlist:p"}})
+	if s := wait(t, r); s.State != "done" || s.Failed != 1 {
+		t.Fatalf("%+v", s)
+	}
+	m := manifest(t, root)
+	if !m.Unfinished || !slices.Equal(m.Synced, []string{"album:k"}) {
+		t.Errorf("Unfinished %v, Synced %q", m.Unfinished, m.Synced)
+	}
+	if e := m.Songs["k"]; e.Meta != library.MetaKey(k.Song, "original") {
+		t.Errorf("k's tags not recorded: %q", e.Meta)
+	}
+}
+
+// After a reinstall (.jellyfin/ deleted, the music kept) a song whose Original file is already at
+// its path, at the server's size, is recorded as a download would record it, not fetched again.
+// One of another size, or planned at a transcode (whose size can't be checked), is downloaded
+// over the file as before (C13).
+func TestReinstallAdoptsOriginalOnCard(t *testing.T) {
+	f, r, root := setup(t)
+	a, b, c := want(root, "a", "original"), want(root, "bb", "original"), want(root, "ccc", "mp3-320")
+	for _, w := range []*plan.Want{&a, &b, &c} {
+		w.Song.Size = int64(len(data(w.Song.ID)))
+	}
+	put(t, a.Path, string(data("a")))
+	put(t, b.Path, "an older rip")
+	put(t, c.Path, string(data("ccc")))
+	r.Start(plan.Plan{Add: []plan.Want{a, b, c}})
+	if s := wait(t, r); s.State != "done" || s.Done != 3 || s.Failed != 0 {
+		t.Fatalf("%+v", s)
+	}
+	if h, _ := f.seen("a"); h != 0 {
+		t.Errorf("a downloaded %d times though on the card", h)
+	}
+	for _, id := range []string{"bb", "ccc"} {
+		if h, _ := f.seen(id); h == 0 {
+			t.Errorf("%s not downloaded", id)
+		}
+	}
+	sameFile(t, a.Path, "a")
+	sameFile(t, b.Path, "bb")
+	m := manifest(t, root)
+	wantA := &library.Entry{ID: "a", Path: a.Path, Quality: "original", Size: a.Song.Size, SrcSize: a.Song.Size,
+		Items: a.Items, Meta: library.MetaKey(a.Song, "original")}
+	if !reflect.DeepEqual(m.Songs["a"], wantA) {
+		t.Fatalf("adopted entry\n%+v, want\n%+v", m.Songs["a"], wantA)
+	}
+	// the next run finds it synced, as any song
+	r.Start(plan.Plan{Add: []plan.Want{a}})
+	if s := wait(t, r); s.State != "done" {
+		t.Fatalf("%+v", s)
+	}
+	if h, _ := f.seen("a"); h != 0 {
+		t.Errorf("a downloaded on the next run")
+	}
+}
+
+// A playlist file the manifest doesn't record (after a reinstall) is taken back, recorded as
+// imported and rewritten in place when it is #EXTM3U and only paths under Jellyfin/; a user's
+// own of the same name with any other line is left, and the app's goes beside it (C13).
+func TestReinstallTakesBackOwnPlaylist(t *testing.T) {
+	var mine, user string
+	root, m := syncPlaylists(t, func(root string) {
+		song := filepath.Join(root, "Jellyfin", "Art", "2000 - Alb", "01 - Ta.flac")
+		mine = library.PlaylistFile(root, "Mix")
+		put(t, mine, "#EXTM3U\n"+song+"\n"+song+"\n")
+		user = library.PlaylistFile(root, "Road")
+		put(t, user, "#EXTM3U\n"+song+"\n/mnt/mmc/Music/x.mp3\n")
+	}, "Mix", "Road")
+	if b, _ := os.ReadFile(mine); string(b) != "#EXTM3U\n" || m.Playlists["Mix"] != mine || !m.Imported[mine] {
+		t.Errorf("Mix.m3u %q, recorded %q, imported %v", b, m.Playlists["Mix"], m.Imported[mine])
+	}
+	if _, err := os.Stat(filepath.Join(root, "_explaylist_data", "Mix (Jellyfin).m3u")); !os.IsNotExist(err) {
+		t.Error("a (Jellyfin) copy beside the app's own old playlist:", err)
+	}
+	if b, _ := os.ReadFile(user); !strings.Contains(string(b), "/mnt/mmc/Music/x.mp3") {
+		t.Errorf("user's playlist changed: %q", b)
+	}
+	if copyF := filepath.Join(root, "_explaylist_data", "Road (Jellyfin).m3u"); m.Playlists["Road"] != copyF || m.Imported[copyF] {
+		t.Errorf("Road recorded %q, imported %v", m.Playlists["Road"], m.Imported[copyF])
+	}
+}
+
+// Leftovers lists only the songs a sync would have written that no entry records and no plan
+// writes; RemoveLeftovers deletes them through the guard with their lyrics, and cover.jpg and the
+// folder with an album's last song (C13).
+func TestRemoveLeftovers(t *testing.T) {
+	_, r, root := setup(t)
+	alb := filepath.Join(root, "Jellyfin", "Art", "2000 - Alb")
+	gone := filepath.Join(root, "Jellyfin", "Old", "1999 - Gone")
+	kept, old, planned := alb+"/01 - kept.flac", alb+"/02 - old.FLAC", alb+"/03 - new.flac"
+	stay := []string{kept, planned, alb + "/notes.txt", alb + "/04 - y.flac.part", alb + "/cover.jpg",
+		root + "/Jellyfin/loose.flac", alb + "/sub/05 - deep.flac"}
+	for _, f := range append(stay, old, alb+"/02 - old.lrc", gone+"/01 - x.opus", gone+"/01 - x.lrc", gone+"/cover.jpg") {
+		put(t, f, "x")
+	}
+	m := &library.Manifest{Songs: map[string]*library.Entry{"k": {ID: "k", Path: kept}}}
+	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+		t.Fatal(err)
+	}
+	p := &plan.Plan{Add: []plan.Want{{Path: planned}}}
+	if got := Leftovers(root, m, p); !slices.Equal(got, []string{old, gone + "/01 - x.opus"}) {
+		t.Fatalf("leftovers %q", got)
+	}
+	n, err := r.RemoveLeftovers(p)
+	if n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	for _, f := range []string{old, alb + "/02 - old.lrc", filepath.Join(root, "Jellyfin", "Old")} {
+		if _, err := os.Lstat(f); !os.IsNotExist(err) {
+			t.Errorf("%s left: %v", f, err)
+		}
+	}
+	for _, f := range stay {
+		if _, err := os.Lstat(f); err != nil {
+			t.Errorf("%s removed: %v", f, err)
+		}
+	}
+}
+
+// After a reinstall the app's own numbered copy, "<name> (Jellyfin).m3u" written beside a user's
+// <name>.m3u, is taken back too, not left for a "(Jellyfin 2)" beside it (review 1207 P1-8).
+func TestReinstallTakesBackNumberedPlaylist(t *testing.T) {
+	var user, mine string
+	root, m := syncPlaylists(t, func(root string) {
+		song := filepath.Join(root, "Jellyfin", "Art", "2000 - Alb", "01 - Ta.flac")
+		user = library.PlaylistFile(root, "Mix")
+		put(t, user, "#EXTM3U\n"+song+"\n/mnt/mmc/Music/x.mp3\n")
+		mine = library.PlaylistFileN(root, "Mix", 1)
+		put(t, mine, "#EXTM3U\n"+song+"\n")
+	}, "Mix")
+	if m.Playlists["Mix"] != mine || !m.Imported[mine] {
+		t.Errorf("Mix recorded %q, imported %v; want %q", m.Playlists["Mix"], m.Imported[mine], mine)
+	}
+	if _, err := os.Stat(library.PlaylistFileN(root, "Mix", 2)); !os.IsNotExist(err) {
+		t.Error("a (Jellyfin 2) copy written:", err)
+	}
+	if b, _ := os.ReadFile(user); !strings.Contains(string(b), "/mnt/mmc/Music/x.mp3") {
+		t.Errorf("user's playlist changed: %q", b)
+	}
+}
+
+// Removing a leftover song keeps the .lrc a recorded song (or a planned one) shares with it: an
+// old install's Song.opus beside the new sync's Song.flac and Song.lrc (review 1207 P1-7).
+func TestRemoveLeftoversKeepsSharedLyrics(t *testing.T) {
+	_, r, root := setup(t)
+	alb := filepath.Join(root, "Jellyfin", "Art", "2000 - Alb")
+	kept, planned := alb+"/01 - Song.flac", alb+"/02 - Next.flac"
+	for _, f := range []string{kept, alb + "/01 - Song.lrc", alb + "/01 - Song.opus",
+		alb + "/02 - Next.opus", alb + "/02 - Next.lrc", alb + "/03 - Gone.opus", alb + "/03 - Gone.lrc"} {
+		put(t, f, "x")
+	}
+	m := &library.Manifest{Songs: map[string]*library.Entry{"k": {ID: "k", Path: kept}}}
+	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := r.RemoveLeftovers(&plan.Plan{Add: []plan.Want{{Path: planned}}}); n != 3 || err != nil {
+		t.Fatal(n, err)
+	}
+	for _, f := range []string{alb + "/01 - Song.lrc", alb + "/02 - Next.lrc"} {
+		if _, err := os.Lstat(f); err != nil {
+			t.Errorf("shared lyrics %s removed: %v", f, err)
+		}
+	}
+	if _, err := os.Lstat(alb + "/03 - Gone.lrc"); !os.IsNotExist(err) {
+		t.Errorf("a leftover's own lyrics left: %v", err)
 	}
 }

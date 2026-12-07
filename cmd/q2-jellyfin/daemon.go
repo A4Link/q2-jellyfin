@@ -42,7 +42,10 @@ const (
 	logoutIn   = 5 * time.Second  // Sign Out's word to the server, in the background
 )
 
-var errSignedOut = errors.New("signed out")
+// errSignedOut is src's answer with no sign-in (signed out, or the server ended the session): a
+// sync running then pauses for the account, as on its own 401, and the same account's next sign-in
+// resumes it (endedSignIn).
+var errSignedOut = syncer.ErrSignedOut
 
 // settings is .jellyfin/settings.json. DefaultQuality is Sync Quality (its name up to 0.6, kept
 // in the file). StreamQuality "" (Same as Default up to 0.6) is Sync Quality's: it takes that
@@ -198,6 +201,7 @@ func newDaemon(dir, card, tmp string) *daemon {
 	// matches this run's (httpask.go). Not from the clock: an unset Q2's repeats after a boot.
 	d.login.askN, d.login.triedN = rand.IntN(1<<30), rand.IntN(1<<30)
 	d.loadServer()
+	d.loadEnded()                 // a session the server ended before a restart (session.go)
 	d.sectionsShown = d.swipeOn() // until the menu is asked: after a restart Q2 Pod may not ask it (review A7a-P1-8)
 	d.runner = syncer.New(card, src{d}, lg)
 	d.runner.OnDone = d.syncDone
@@ -291,26 +295,18 @@ func (d *daemon) signOut() error {
 		d.log.Printf("sign out: %v", err)
 		return err
 	}
+	os.Remove(d.endedPath()) // a session the server ended before: its account's work goes now too
 	d.login.mu.Lock()
-	d.login.file, d.login.msg = "", "" // Signed in as, or a sign-in file's outcome: the sign-in that ends here
+	d.login.file, d.login.msg, d.login.ended = "", "", false // Signed in as, or a sign-in file's outcome: the sign-in that ends here
 	d.login.mu.Unlock()
 	d.mu.Lock()
 	old := d.cl
 	d.cl = nil
 	d.dropPreview()
 	d.dropAlbumsFetch()
-	d.autoStart = false // a Sync Favourites or Hold pressed before never starts the next account's sync
-	d.playSeq++         // a play still waiting for playMu is dropped
+	d.playSeq++ // a play still waiting for playMu is dropped
 	d.mu.Unlock()
-	d.spawn(d.runner.Cancel)
-	d.stopReports("") // the account's: another sign-in may be another server's
-	d.dropFavs()      // and its heart presses not taken yet
-	d.spawn(func() {  // under playMu, so a start already running finishes first and is then stopped
-		d.playMu.Lock()
-		defer d.playMu.Unlock()
-		d.stream.stop()
-		os.Remove(d.stream.queueFile()) // the account's: ⋯ shows nothing until the next Play
-	})
+	d.dropAccount()
 	if old != nil && !old.KeyAuth() {
 		d.spawn(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), logoutIn)
@@ -321,8 +317,26 @@ func (d *daemon) signOut() error {
 	return nil
 }
 
+// dropAccount drops the signed-out account's work: its sync is cancelled, and its plays and heart
+// presses not sent yet and its play queue go. Sign Out, or another account's sign-in after a
+// session the server ended (session.go).
+func (d *daemon) dropAccount() {
+	d.mu.Lock()
+	d.autoStart = false // a Sync Favourites or Hold pressed before never starts the next account's sync
+	d.mu.Unlock()
+	d.spawn(d.runner.Cancel)
+	d.stopReports("") // the account's: another sign-in may be another server's
+	d.dropFavs()      // and its heart presses not taken yet
+	d.spawn(func() {  // under playMu, so a start already running finishes first and is then stopped
+		d.playMu.Lock()
+		defer d.playMu.Unlock()
+		d.stream.stop()
+		os.Remove(d.stream.queueFile()) // the account's: ⋯ shows nothing until the next Play
+	})
+}
+
 // armed is the first press of an action that asks to be pressed again (Clear Playback Cache, Sign
-// Out), and when.
+// Out, Remove songs from an earlier install), and when.
 type armed struct {
 	op string
 	at time.Time
@@ -330,7 +344,7 @@ type armed struct {
 
 // armPage is the page each such action sits on: Q2 Pod asks it again after the toast, so it keeps
 // the first press; any other press drops it.
-var armPage = map[string]string{"clearcache": "storage", "signout": "account"}
+var armPage = map[string]string{"clearcache": "storage", "signout": "account", "dropold": "sync"}
 
 // pressedAgain reports whether op is the second press within armFor; else it arms op for the next,
 // when arm.
@@ -477,9 +491,81 @@ func (d *daemon) settingsErr() (settings, error) {
 }
 
 // settingsDamaged answers the Sync preview and a setting's press while settings.json can't be read.
-// Only a Sync Quality writes the file again: any other press would save the defaults over it, and
-// the next sync would replace every Opus song at Original (review A5-P2-2).
-const settingsDamaged = "Couldn't read the settings on the card: choose a Sync Quality"
+// Only Restore Default Settings or a Sync Quality writes the file again: any other press would save
+// the defaults over it, and the next sync would replace every Opus song at Original (review A5-P2-2).
+const settingsDamaged = "Settings file is damaged: restore it in Settings"
+
+// errSettingsDamaged is the Sync preview's error then, so its page offers the restore.
+var errSettingsDamaged = errors.New(settingsDamaged)
+
+// freshSettings is a new settings.json in place of a damaged one: the defaults, but Report Plays
+// Off, as the damaged file read (C27): nothing goes to the server that the user may have turned off.
+func freshSettings() settings { return settings{ReportPlays: "off"} }
+
+// restoreRow offers Restore Default Settings while settings.json can't be read. Its subtitle says
+// what the defaults change that the user would see: Sync Quality goes back to Original, so the next
+// preview may replace songs (review 1207 P1-9). (The words were the row's Context before, never shown.)
+func restoreRow() q2spot.Row {
+	return q2spot.Row{Kind: "action", URI: "restoresettings", Title: "Restore Default Settings",
+		Subtitle: "Report Plays stays Off · Sync Quality back to Original"}
+}
+
+// restoreSettings keeps a damaged settings.json as settings.json.bad and writes freshSettings, so
+// the user can start again on the Q2 (C27 follow-up), as Reset Selection does for selection.json.
+// settingsMu is held. The damaged file is copied, not moved, and the new one renamed over it, so
+// settings.json is always one or the other, both read as Off. With none, even for a moment, the
+// defaults read, Report Plays On: reportsOn takes no lock, so a play could go out, and a power cut
+// there would leave it On (C27, review 1207 P1-6, P2-2). A failure leaves settings.json as it was.
+// One that can't be read at all (an I/O error from bad FAT clusters, or a directory) can't be
+// copied, and every press would fail while the row stays: it is moved aside instead (P3-1).
+func (d *daemon) restoreSettings() q2spot.Reply {
+	if _, err := d.settingsErr(); err == nil {
+		return q2spot.Reply{Message: "Settings can be read: nothing to restore"}
+	}
+	f := filepath.Join(d.dir, "settings.json")
+	b, err := os.ReadFile(f)
+	if err == nil {
+		os.RemoveAll(f + ".bad") // an earlier restore's, maybe a directory moved aside (swapSettings), which no rename replaces (P4-1)
+		err = q2.WriteFile(f+".bad", b)
+		if err == nil {
+			err = d.saveSettings(freshSettings())
+		}
+	} else {
+		d.log.Printf("settings: %v: moving it aside", err)
+		err = d.swapSettings(f)
+	}
+	if err != nil {
+		d.log.Printf("settings: %v", err)
+		return q2spot.Fail(q2spot.Error, "Couldn't restore the settings")
+	}
+	d.log.Printf("settings: settings.json was damaged: kept as settings.json.bad, defaults written, Report Plays Off")
+	d.changed()
+	return q2spot.Reply{Message: "Default settings restored · Report Plays is Off"}
+}
+
+// swapSettings puts freshSettings in place of a settings.json that can't be read, kept as
+// settings.json.bad. The fresh file is written first as settings.json.new, so a card that can't
+// take it moves nothing; only between the two renames is there no settings.json, the defaults
+// reading Report Plays On for that moment. If the second rename fails the damaged one goes back
+// (Off again). If that fails too the card is past saving here: there is no settings.json, so
+// Settings shows the defaults, Report Plays On, for the user to see and turn off; the log says so.
+func (d *daemon) swapSettings(f string) error {
+	b, _ := json.Marshal(freshSettings())
+	if err := q2.WriteFile(f+".new", b); err != nil {
+		return err
+	}
+	os.RemoveAll(f + ".bad") // the last restore's: a rename can't replace a directory
+	err := os.Rename(f, f+".bad")
+	if err == nil {
+		if err = os.Rename(f+".new", f); err != nil {
+			if berr := os.Rename(f+".bad", f); berr != nil {
+				d.log.Printf("settings: settings.json.bad not put back, Report Plays reads On: %v", berr)
+			}
+		}
+	}
+	os.Remove(f + ".new")
+	return err
+}
 
 func (d *daemon) saveSettings(s settings) error {
 	b, _ := json.Marshal(s)

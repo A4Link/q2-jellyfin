@@ -48,6 +48,15 @@ type Manifest struct {
 	// so its time says nothing of a sync (audit 2026-11-10 #10). Zero before the first, or in an
 	// older build's file.
 	SyncedAt time.Time
+	// Synced holds the selection keys of the items the card holds whole, empty ones included, as the
+	// last sync to its end (or a preview with nothing to do) left them; Unfinished says a run since
+	// started and didn't get every song it planned (stopped, or songs failed). A run starting takes
+	// out the items it fetches for. After a restart nothing is fetched, and Browse reads an item's
+	// songs from the card's records: these tell an empty playlist from one never synced (C39), and,
+	// with Unfinished, a part-synced album from a whole one (C38). An older file has neither: its
+	// records are taken as whole, as before.
+	Synced     []string `json:",omitempty"`
+	Unfinished bool     `json:",omitempty"`
 	// Stale holds replaced songs' old files and removed songs' files, no longer in Songs: the sync
 	// deletes them after the save that drops their songs, and a stop leaves the rest for the next sync (I4).
 	Stale []string `json:",omitempty"`

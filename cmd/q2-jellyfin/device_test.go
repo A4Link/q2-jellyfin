@@ -84,6 +84,7 @@ type nav struct {
 	albumLists       atomic.Int32  // album list requests served (Albums, Newly Added)
 	rawStatus        atomic.Int32  // when set, every request answers this HTTP status (a proxy's 502)
 	pings            atomic.Int32  // /Users/Me requests served
+	revoked          atomic.Bool   // the server ended the session: every request with the token answers 401, /Users/Me too
 	hideAlbum        string        // an album left out of the album list pages, its songs still listed
 	noAlbum          string        // this song has no album (no Album, no AlbumId)
 	lyricsReqs       sync.Map      // song id -> how many lyrics requests for it, an *atomic.Int32
@@ -102,6 +103,7 @@ type nav struct {
 	leaveOut         string       // an item /Items?ids= leaves out of its answer
 	playlistReqs     atomic.Int32 // /Items/pl<k> calls served (cl.Playlist)
 	userDataSent     sync.Map     // "<list> <enableUserData sent>" -> true, for song and album lists (userDataKey)
+	mediaReqs        atomic.Int32 // download and stream requests served
 }
 
 // reported is the play reports served so far.
@@ -221,6 +223,13 @@ func (n *nav) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	fail := func(code int) { http.Error(w, "Not found", status(code)) }
 	p := r.URL.Path
+	if n.revoked.Load() && p != "/System/Info/Public" && p != "/Users/AuthenticateByName" {
+		if p == "/Users/Me" {
+			n.pings.Add(1)
+		}
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if id, isFav := strings.CutPrefix(p, "/UserFavoriteItems/"); isFav { // logged as "fav <id> 1" (POST) or 0 (DELETE)
 		if c := n.favStatus.Load(); c != 0 {
 			http.Error(w, "favourite failed", int(c))
@@ -521,6 +530,7 @@ func (n *nav) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		page(s)
 	case media:
+		n.mediaReqs.Add(1)
 		if n.mediaErr != 0 {
 			fail(n.mediaErr)
 			return
@@ -2109,6 +2119,107 @@ func TestItemsRecordedWithoutTransfer(t *testing.T) {
 	}
 	if _, ok := find(d2.do("albums"), "Sync Now"); ok {
 		t.Error("Sync Now after restart")
+	}
+}
+
+// A sync paused after one song of a 3-song album, then a restart: nothing is fetched, and the card
+// records one song for the album, but the manifest says the run didn't finish it, so the album is
+// Waiting to sync with Sync Now, not 1 of 3 songs on Q2 with no way on (C38).
+func TestStatusAfterStoppedSync(t *testing.T) {
+	n := &nav{albums: 2, songsPer: 3, block: make(chan struct{})}
+	d := newTestDaemon(t, n, "", true)
+	t.Cleanup(func() { close(n.block) })
+	d.do("toggle", "album:al0")
+	d.preview(t)
+	d.do("start")
+	n.block <- struct{}{} // one download through
+	eventually(t, "one song", func() bool { return d.runner.Snapshot().Done == 1 })
+	d.do("pause")
+	eventually(t, "the pause", func() bool { return d.runner.Snapshot().State == "paused" })
+	d2 := newTestDaemonOn(t, d.card, &nav{albums: 2, songsPer: 3}, "", true)
+	if len(d2.manifest().Songs) != 1 {
+		t.Fatalf("%d songs recorded", len(d2.manifest().Songs))
+	}
+	if sub, now := d2.albumRow("Album 000"); sub != "Artist · Waiting to sync" || !now {
+		t.Errorf("album after restart: %q, Sync Now %v", sub, now)
+	}
+}
+
+// A card synced whole by 0.8.3 (a manifest with no Synced), then a first sync of this version for
+// another album paused after one song, then a restart: the album 0.8.3 synced, which the run had
+// nothing to fetch for, is still On Q2, not Waiting to sync; the album the run paused in waits, and
+// Sync Now is there for it (review 1207 P2-1).
+func TestUpgradeThenPausedSyncKeepsWholeAlbum(t *testing.T) {
+	d := newTestDaemon(t, &nav{albums: 3, songsPer: 3}, "", true)
+	d.do("toggle", "album:al0")
+	d.syncOK(t)
+	m := d.manifest()
+	m.Synced, m.Unfinished = nil, false // as 0.8.3 wrote it
+	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	n := &nav{albums: 3, songsPer: 3, block: make(chan struct{})}
+	t.Cleanup(func() { close(n.block) })
+	d2 := newTestDaemonOn(t, d.card, n, "", true)
+	d2.do("toggle", "album:al1")
+	d2.preview(t)
+	d2.do("start")
+	n.block <- struct{}{} // one download through
+	eventually(t, "one song", func() bool { return d2.runner.Snapshot().Done == 1 })
+	d2.do("pause")
+	eventually(t, "the pause", func() bool { return d2.runner.Snapshot().State == "paused" })
+	d3 := newTestDaemonOn(t, d.card, &nav{albums: 3, songsPer: 3}, "", true)
+	if sub, _ := d3.albumRow("Album 000"); sub != "Artist · On Q2" {
+		t.Errorf("album 0.8.3 synced, after the paused run and a restart: %q (Synced %q)", sub, d3.manifest().Synced)
+	}
+	if sub, now := d3.albumRow("Album 001"); sub != "Artist · Waiting to sync" || !now {
+		t.Errorf("album the run paused in: %q, Sync Now %v", sub, now)
+	}
+}
+
+// A chosen empty playlist, and Favourites with no hearts, are On Q2 after their sync, also after a
+// restart, when nothing is fetched and the card records no song for them: the manifest lists them
+// as synced, so no Waiting to sync and no Sync Now while Sync says Everything is up to date (C39).
+func TestEmptyItemsOnQ2AfterRestart(t *testing.T) {
+	n := &nav{albums: 1, songsPer: 0}
+	d := newTestDaemon(t, n, "", true)
+	d.do("toggle", "playlist:pl1")
+	d.do("toggle", favKey)
+	d.syncOK(t)
+	d2 := newTestDaemonOn(t, d.card, n, "", true)
+	r := d2.do("playlists")
+	for title, want := range map[string]string{"Mix": "0 songs · On Q2", favName: "On Q2"} {
+		if row, _ := find(r, title); row.Subtitle != want {
+			t.Errorf("%s %q, want %q", title, row.Subtitle, want)
+		}
+	}
+	if _, ok := find(r, "Sync Now"); ok {
+		t.Error("Sync Now after restart")
+	}
+}
+
+// A sync paused once every song has arrived, before its end, leaves nothing for a sync to fetch:
+// the preview finds it up to date and records it so, so after a restart the album is On Q2 with no
+// Sync Now, not Waiting to sync for good.
+func TestUpToDatePreviewRecordsSynced(t *testing.T) {
+	n := &nav{albums: 1, songsPer: 1}
+	d := newTestDaemon(t, n, "", true)
+	d.do("toggle", "album:al0")
+	d.syncOK(t)
+	m := d.manifest()
+	m.Unfinished, m.Synced = true, nil // as a run cut after its downloads leaves it
+	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	if sub, now := newTestDaemonOn(t, d.card, n, "", true).albumRow("Album 000"); sub != "Artist · Waiting to sync" || !now {
+		t.Fatalf("album before the preview: %q, Sync Now %v", sub, now)
+	}
+	d.do("check")
+	if r := d.preview(t); !slices.Contains(titles(r), "Everything is up to date") {
+		t.Fatalf("%q", titles(r))
+	}
+	if sub, now := newTestDaemonOn(t, d.card, n, "", true).albumRow("Album 000"); sub != "Artist · On Q2" || now {
+		t.Errorf("album after the preview: %q, Sync Now %v", sub, now)
 	}
 }
 
@@ -4084,7 +4195,7 @@ func TestPreviewDamagedSettings(t *testing.T) {
 	cut := b[:len(b)/2]
 	os.WriteFile(f, cut, 0o644)
 	d.do("check")
-	if got := strings.Join(titles(q2spot.Reply{Rows: afterOptions(d.preview(t))}), "|"); got != settingsDamaged+"|Check Again|Details" {
+	if got := strings.Join(titles(q2spot.Reply{Rows: afterOptions(d.preview(t))}), "|"); got != settingsDamaged+"|Restore Default Settings|Details" {
 		t.Fatalf("cut short: preview %q", got)
 	}
 	for _, p := range [][]string{{"keepfree"}, {"setstreamq", "opus-96"}, {"reencode"}, {"swipe"},
@@ -4107,6 +4218,9 @@ func TestPreviewDamagedSettings(t *testing.T) {
 	// the way out: a fresh file, and the answer says the other settings went back to their defaults
 	if m := d.do("setdefq", "opus-128").Message; m != "Sync Quality: Opus 128 kbps · other settings were reset" {
 		t.Errorf("setdefq: %q", m)
+	}
+	if d.reportsOn() { // the fresh file keeps Report Plays Off, as the damaged one read (C27)
+		t.Error("Sync Quality on a damaged file turned Report Plays on")
 	}
 	d.do("check")
 	if got := strings.Join(titles(q2spot.Reply{Rows: afterOptions(d.preview(t))}), "|"); strings.Contains(got, "Replace") || strings.Contains(got, settingsDamaged) {
@@ -4615,5 +4729,153 @@ func TestHeldLibraryNewAlbumWording(t *testing.T) {
 	}
 	if r := d.do("toggle", "album:al1"); r.Message != held {
 		t.Errorf("toast %q", r.Message)
+	}
+}
+
+// A reinstall (.jellyfin/'s manifest gone, the music kept) then a sync: the Original songs already
+// on the card aren't downloaded again, the old Mix.m3u is updated in place with no "(Jellyfin)"
+// copy, while a user's own "Mix 2.m3u" (a path outside Jellyfin/) gets one. A song no sync wants
+// is offered as left by an earlier install, and removed, with its lyrics, cover and folder, only on
+// a second press in a row (C13).
+func TestReinstallSync(t *testing.T) {
+	n := &nav{albums: 2, songsPer: 2, playlists: 2}
+	d := newTestDaemon(t, n, "library", true)
+	d.do("toggle", "playlist:pl1")
+	d.preview(t)
+	d.do("start")
+	eventually(t, "the first sync", func() bool { return d.runner.Snapshot().State == "done" })
+	if got := n.mediaReqs.Load(); got != 2 {
+		t.Fatalf("first sync: %d downloads", got)
+	}
+	if err := os.Remove(filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	mix, mix2 := filepath.Join(d.card, "_explaylist_data", "Mix.m3u"), filepath.Join(d.card, "_explaylist_data", "Mix 2.m3u")
+	put := func(p, body string) {
+		t.Helper()
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(mix2, "#EXTM3U\n/mnt/mmc/Music/mine.mp3\n")
+	oldDir := filepath.Join(d.card, "Jellyfin", "Artist", "2020 - Album 009")
+	old := filepath.Join(oldDir, "01 - Song 0.flac")
+	put(old, "old")
+	put(filepath.Join(oldDir, "01 - Song 0.lrc"), "la")
+	put(filepath.Join(oldDir, "cover.jpg"), "jpeg")
+	d.do("toggle", "playlist:pl2")
+	d.do("check")
+	r := d.preview(t)
+	if _, ok := find(r, "Remove 1 song from an earlier install"); !ok {
+		t.Errorf("no leftovers row before the sync: %q", titles(r))
+	}
+	d.do("start")
+	eventually(t, "the second sync", func() bool { return d.runner.Snapshot().State == "done" })
+	if got := n.mediaReqs.Load(); got != 4 { // al1's two songs only
+		t.Errorf("after the reinstall: %d downloads in all, want 4", got)
+	}
+	if m := d.manifest(); len(m.Songs) != 4 || m.Playlists["Mix"] != mix || !m.Imported[mix] {
+		t.Errorf("songs %d, playlists %q, imported %v", len(m.Songs), m.Playlists, m.Imported)
+	}
+	if b, _ := os.ReadFile(mix); !strings.HasPrefix(string(b), "#EXTM3U\n"+filepath.Join(d.card, "Jellyfin")) {
+		t.Errorf("Mix.m3u %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(d.card, "_explaylist_data", "Mix (Jellyfin).m3u")); !os.IsNotExist(err) {
+		t.Error("a (Jellyfin) copy of the app's own playlist:", err)
+	}
+	if b, _ := os.ReadFile(mix2); string(b) != "#EXTM3U\n/mnt/mmc/Music/mine.mp3\n" {
+		t.Errorf("user's Mix 2.m3u changed: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(d.card, "_explaylist_data", "Mix 2 (Jellyfin).m3u")); err != nil {
+		t.Error("no (Jellyfin) copy beside the user's playlist:", err)
+	}
+
+	d.do("check")
+	r = d.preview(t)
+	if _, ok := find(r, "Remove 1 song from an earlier install"); !ok {
+		t.Fatalf("no leftovers row: %q", titles(r))
+	}
+	if r := d.do("dropold"); r.Message != "Press again to remove 1 song from an earlier install" {
+		t.Fatalf("first press: %+v", r)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("removed on the first press:", err)
+	}
+	d.do("menu") // another press drops the first
+	if r := d.do("dropold"); !strings.HasPrefix(r.Message, "Press again") {
+		t.Fatalf("press after another: %+v", r)
+	}
+	d.do("sync") // the page asked again after the toast keeps it
+	if r := d.do("dropold"); r.Message != "Removed 1 song from an earlier install" {
+		t.Fatalf("second press: %+v", r)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Errorf("old album folder left: %v", err)
+	}
+	if len(d.manifest().Songs) != 4 {
+		t.Error("synced songs touched")
+	}
+	if _, ok := find(d.do("sync"), "Remove 1 song"); ok {
+		t.Error("leftovers row after the removal")
+	}
+}
+
+// An item taken out of Sync whose songs a run removed early for room, the run then paused, isn't
+// left in Manifest.Synced: chosen again, after a restart it is Waiting to sync with Sync Now, not
+// on the Q2 whole with none of its songs there. An album and a playlist (review 1207 P1-3).
+func TestRemovedForSpaceLeavesSynced(t *testing.T) {
+	for _, key := range []string{"album:al0", "playlist:pl1"} {
+		n := &nav{albums: 3, songsPer: 2}
+		d := newTestDaemon(t, n, "", true)
+		cardOf(d, 2500)
+		d.do("toggle", key)
+		d.syncOK(t)
+		d.do("toggle", key) // out of Sync
+		d.do("toggle", "album:al1")
+		d.do("toggle", "album:al2")
+		d.preview(t)
+		d.do("start")
+		eventually(t, "the pause", func() bool { return d.runner.Snapshot().State == "paused" })
+		d.do("toggle", key) // chosen again
+		if slices.Contains(d.manifest().Synced, key) {
+			t.Errorf("%s still in Synced: %v", key, d.manifest().Synced)
+		}
+		d2 := newTestDaemonOn(t, d.card, &nav{albums: 3, songsPer: 2}, "", true)
+		var sub string
+		var now bool
+		if key == "album:al0" {
+			sub, now = d2.albumRow("Album 000")
+		} else {
+			r := d2.do("playlists")
+			row, _ := find(r, "Mix")
+			_, now = find(r, "Sync Now")
+			sub = row.Subtitle
+		}
+		if !strings.Contains(sub, "Waiting to sync") || !now {
+			t.Errorf("%s after a restart: %q, Sync Now %v", key, sub, now)
+		}
+	}
+}
+
+// Songs deleted from the card on a computer take their items out of Manifest.Synced when Sync is
+// opened: after a restart the album is Waiting to sync with Sync Now, not "0 of 2 songs on Q2"
+// (review 1207 P1-4).
+func TestDeletedSongsLeaveSynced(t *testing.T) {
+	n := &nav{albums: 1, songsPer: 2}
+	d := newTestDaemon(t, n, "", true)
+	d.do("toggle", "album:al0")
+	d.syncOK(t)
+	for _, e := range d.manifest().Songs {
+		os.Remove(e.Path)
+	}
+	d.do("check")
+	d.preview(t)
+	if m := d.manifest(); slices.Contains(m.Synced, "album:al0") || len(m.Songs) != 0 {
+		t.Errorf("after the preview: Synced %v, %d songs", m.Synced, len(m.Songs))
+	}
+	d2 := newTestDaemonOn(t, d.card, &nav{albums: 1, songsPer: 2}, "", true)
+	if sub, now := d2.albumRow("Album 000"); !strings.Contains(sub, "Waiting to sync") || !now {
+		t.Errorf("after a restart: %q, Sync Now %v", sub, now)
 	}
 }

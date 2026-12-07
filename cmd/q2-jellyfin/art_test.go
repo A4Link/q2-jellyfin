@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -188,6 +189,8 @@ func TestArtFetchedTwiceAtOnce(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
+	release := sync.OnceFunc(func() { close(rest) })
+	defer release() // before srv.Close: a failure below never leaves the first request held (N20)
 	cl, err := jellyfin.New(jellyfin.Creds{Server: srv.URL, User: "u", Token: "tok", UserID: "u1"}, srv.Client())
 	if err != nil {
 		t.Fatal(err)
@@ -206,13 +209,18 @@ func TestArtFetchedTwiceAtOnce(t *testing.T) {
 	}
 	first := make(chan bool)
 	go func() { first <- d.fetchArt(context.Background(), cl, "al0", path) }()
-	<-half
+	select {
+	case <-half:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first fetch never asked")
+	}
 	eventually(t, "the first half on the card", func() bool { s := tmpSizes(); return len(s) == 1 && s[0] == 1000 })
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // and the second, held until its fetch gives up
 	second := make(chan bool)
 	go func() { second <- d.fetchArt(ctx, cl, "al0", path) }()
 	eventually(t, "the second fetch's file", func() bool { return slices.Contains(tmpSizes(), 0) })
-	close(rest)
+	release()
 	if !<-first {
 		t.Fatal("the first fetch failed")
 	}

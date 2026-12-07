@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +27,33 @@ func (r *Runner) work(ctx context.Context, p plan.Plan) error {
 	for _, e := range m.Songs {
 		j.recorded[strings.ToLower(e.Path)]++
 	}
+	// Every save until the end says Unfinished, and lists as whole only the planned items with no
+	// song due: a stop leaves the songs of the others part-recorded, which Browse must not take for
+	// whole after a restart (C38). The end records them all again (recordSynced). Items no longer in
+	// the plan go: taken out of Sync, their songs may be removed (space removes them early) before a
+	// pause, and chosen again they must not read as whole with none of their songs there (review 1207
+	// P1-3). The list is built from the plan, not the old one: an item with nothing due is whole now,
+	// and with Unfinished set Browse trusts only the list, so one left out (a card synced by 0.8.3,
+	// which wrote none) would read Waiting to sync after a stop (P2-1). A song already on the card
+	// that the plan gives an item it isn't recorded for yet makes that item due too: the keep phase
+	// records it after the downloads, and until then the item has songs missing.
+	due := map[string]bool{}
+	for _, ws := range [][]plan.Want{p.Add, p.Replace} {
+		for _, w := range ws {
+			for _, k := range w.Items {
+				due[k] = true
+			}
+		}
+	}
+	for _, w := range p.Keep {
+		for _, k := range w.Items {
+			if e := m.Songs[w.Song.ID]; e == nil || !slices.Contains(e.Items, k) {
+				due[k] = true
+			}
+		}
+	}
+	m.Synced = slices.DeleteFunc(slices.Clone(p.Items), func(k string) bool { return due[k] })
+	m.Unfinished = true
 	j.dropParts()
 	n := j.dropStale() // what a stop left of the last run's
 	j.mu.Lock()
@@ -45,6 +73,7 @@ func (r *Runner) work(ctx context.Context, p plan.Plan) error {
 		return err
 	}
 	j.m.SyncedAt = j.Now() // "Last synced" (a stopped run is no sync to the end)
+	recordSynced(j.m, p)   // still Unfinished when songs failed
 	return j.save()
 }
 
@@ -59,6 +88,7 @@ type job struct {
 	saved   time.Time // when the manifest was last saved
 	failed  int       // songs whose download failed this run, other than for room ...
 	arrived int       // ... and songs downloaded
+	adopted int       // songs found already on the card and recorded without a download (adopt)
 	hold    bool      // a failure the whole sync shares: nothing is removed (I2); under Entire Library, until a later song arrives
 	removed bool      // the removals ran (space ran them early)
 	// recorded counts the songs recorded at each file (lower case): two at one, from older builds,
@@ -266,6 +296,10 @@ func (j *job) downloads() error {
 			if err := j.check(j.ctx); err != nil {
 				return err
 			}
+			if j.adopt(w) {
+				j.finished(w)
+				continue
+			}
 			if err := j.space(w); err != nil {
 				return err
 			}
@@ -351,7 +385,35 @@ func (j *job) downloads() error {
 			j.op("download", w.Path)
 		}
 	}
+	if j.adopted > 0 {
+		j.logf("sync: %d songs already on the card recorded without downloading", j.adopted)
+	}
 	return nil
+}
+
+// adopt records song w as synced without downloading it when the manifest has no record of it
+// but its Original file is already where the plan puts it, at the server's size: one an earlier
+// install synced before .jellyfin/ was deleted (a reinstall). The entry is the one a download
+// would make, so later syncs treat it as any other. A transcode's size can't be checked against
+// the server's, so such a song downloads as before, over the file.
+// ponytail: an adopted song's lyrics and cover are taken as they are on the card (an earlier
+// install wrote them); one missing comes back only if the song is downloaded again.
+func (j *job) adopt(w plan.Want) bool {
+	f := strings.ToLower(w.Path)
+	if j.m.Songs[w.Song.ID] != nil || w.Quality != "original" || w.Song.Size <= 0 || j.recorded[f] > 0 || owned(j.root, w.Path) != nil {
+		return false
+	}
+	fi, err := os.Lstat(w.Path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != w.Song.Size {
+		return false
+	}
+	j.m.Songs[w.Song.ID] = &library.Entry{ID: w.Song.ID, Path: w.Path, Quality: w.Quality, Size: fi.Size(), SrcSize: w.Song.Size,
+		Items: w.Items, Meta: library.MetaKey(w.Song, w.Quality)}
+	j.recorded[f]++
+	j.unsaved++ // with the next download's save, or work's last
+	j.adopted++
+	j.op("adopt", w.Path)
+	return true
 }
 
 // keep records the items and MetaKeys of songs that needed no transfer (I12).
@@ -395,10 +457,30 @@ func (j *job) playlists() error {
 	// Every file is recorded, in one save, before any is written: the guard writes only recorded
 	// files, and a stop part-way leaves at worst a recorded file not written yet, never a written
 	// one a later sync takes for the user's own (and so writes a "(Jellyfin)" copy beside).
+	// An earlier install's file is taken back (ownOldPlaylist): <name>.m3u, or, beside a user's own
+	// <name>.m3u, the app's numbered copy "<name> (Jellyfin).m3u", "(Jellyfin 2)"..., the first of
+	// those on the card that passes (review 1207 P1-8). A numbered name that is another planned
+	// playlist's own <name>.m3u is left to it.
+	base := map[string]bool{}
+	for _, name := range names {
+		base[strings.ToLower(library.PlaylistFile(j.root, name))] = true
+	}
 	named := false
 	for _, name := range names {
 		if m.Playlists[name] == "" {
-			m.Playlists[name] = j.freePlaylistFile(m, name, false)
+			for n := 0; ; n++ {
+				f := library.PlaylistFileN(j.root, name, n)
+				if _, err := os.Lstat(f); err != nil && n > 0 { // <name>.m3u missing: its copies still count
+					m.Playlists[name] = j.freePlaylistFile(m, name, false)
+					break
+				}
+				if (n == 0 || !base[strings.ToLower(f)]) && j.ownOldPlaylist(m, f) {
+					m.Playlists[name] = f
+					m.Imported[f] = true // the Q2's playlist of that name came from it: replaced by name, no "(Jellyfin)" copy (R35)
+					j.logf("sync: %s looks like an earlier install's: taken back", filepath.Base(f))
+					break
+				}
+			}
 			named = true
 		}
 	}
@@ -518,6 +600,38 @@ const (
 	removeBatch = 1000            // removals per manifest save, their files listed in Stale (I4)
 	renameBatch = 1000            // renames per manifest save: Entry.Moving makes any batch crash-safe
 )
+
+// ownOldPlaylist reports whether f, a playlist's <name>.m3u or numbered copy that the manifest
+// doesn't record, was written by an earlier install of the app (before a reinstall deleted
+// .jellyfin/): #EXTM3U, then only paths under <root>/Jellyfin/, as WriteM3U writes. Decided
+// 2026-12-07: a user's own playlist of that name made only of synced songs looks the same and is
+// overwritten; any other stays, and the app's goes beside it as "<name> (Jellyfin).m3u".
+func (j *job) ownOldPlaylist(m *library.Manifest, f string) bool {
+	for _, o := range m.Playlists {
+		if strings.EqualFold(o, f) { // another playlist's (case-folded: the card is FAT/exFAT)
+			return false
+		}
+	}
+	fi, err := os.Lstat(f)
+	if err != nil || !fi.Mode().IsRegular() || !library.ValidPlaylistFile(j.root, f) {
+		return false
+	}
+	b, err := os.ReadFile(f)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(string(b), "\n")
+	if strings.TrimSuffix(lines[0], "\r") != "#EXTM3U" {
+		return false
+	}
+	songs := filepath.Join(j.root, "Jellyfin") + string(filepath.Separator)
+	for _, l := range lines[1:] {
+		if l = strings.TrimSuffix(l, "\r"); l != "" && (!strings.HasPrefix(l, songs) || filepath.Clean(l) != l) {
+			return false
+		}
+	}
+	return true
+}
 
 // freePlaylistFile picks <name>.m3u (unless skipBase), else <name> (Jellyfin).m3u, else
 // <name> (Jellyfin 2).m3u... (library.PlaylistFileN): the first neither on the card (a user's own

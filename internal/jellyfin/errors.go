@@ -83,6 +83,16 @@ func statusError(op string, status int) *APIError {
 	return e
 }
 
+// TokenRefused reports whether err is the server answering 401 to a request made with the saved
+// sign-in: the token it no longer takes (the session ended or deleted on the server, the device
+// removed). Not a sign-in's own request, whose 401 is a password or a code refused, nor the public
+// info, which a proxy in front may refuse.
+func TokenRefused(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.HTTP == http.StatusUnauthorized &&
+		ae.Op != "AuthenticateByName" && ae.Op != "AuthenticateWithQuickConnect" && ae.Op != "Public"
+}
+
 // kindOn gives err the kind k when the server answered one of status: what that answer means to
 // the one request that got it (a password refused, a Quick Connect code expired).
 func kindOn(err, k error, status ...int) error {
