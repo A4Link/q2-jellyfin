@@ -4,6 +4,19 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+### Highlights
+
+- **Works with Q2 Pod 1.9.1 and later,** which run card apps without administrator rights: Jellyfin keeps your sign-in, encrypted, after the firmware update.
+- **When the server ends the Q2's session, Jellyfin goes back to sign-in by itself,** saying why, instead of an HTTP 401 error and a trip to Sign Out. Plays, hearts and a paused sync wait for you to sign in again.
+- **After a reinstall, your music isn't downloaded again** and your playlists aren't doubled; songs from the earlier install are offered for removal.
+- **Sync statuses are right after the app restarts:** a sync stopped part way offers Sync Now, and a synced empty playlist stays *On Q2*.
+- **A damaged settings file can be restored on the Q2,** with Report Plays to Server kept Off.
+
+### Security
+
+- **Signed out after updating to Q2 Pod 1.9.1 or later, and the sign-in then kept unencrypted:** Q2 Pod 1.9.1 runs card apps without root, so Jellyfin could no longer read the key in the Q2's own storage (`/data/q2-jellyfin.key`) that encrypts the saved sign-in, nor make a new one, and saved the access token on the card unencrypted. Jellyfin's `q2app` now says `root=1`, so Q2 Pod runs it as root, as before: a sign-in saved before is read again, and one saved unencrypted meanwhile is encrypted, its old bytes wiped, the next time Jellyfin starts. Older Q2 Pod ignores `root=1`.
+- **Restoring a damaged `settings.json` never turns Report Plays to Server back on:** **Restore Default Settings** keeps it **Off** until you turn it on, and so does choosing a Sync Quality while the file is damaged, which used to turn it back on (see Changed).
+
 ### Changed
 
 - **A session the server ended goes back to the sign-in page by itself.** When the Jellyfin server no longer takes the Q2's sign-in (the session deleted or ended under **Dashboard → Devices**, or the server rebuilt), the page you open turns into the sign-in page, saying *Your session ended on the server*, instead of an HTTP 401 error and a trip to **Settings → Account → Sign Out**. It asks the server once more first, so one refused list or a proxy's error doesn't sign you out. Plays and hearts not sent yet and a paused sync are kept (a sync running then pauses): sign in again as the same user and they carry on; another user's sign-in drops them, as Sign Out does.
@@ -12,7 +25,6 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ### Fixed
 
-- **Signed out after updating to Q2 Pod 1.9.1 or later, and the sign-in then kept unencrypted:** Q2 Pod 1.9.1 runs card apps without root, so Jellyfin could no longer read the key in the Q2's own storage (`/data/q2-jellyfin.key`) that encrypts the saved sign-in, nor make a new one, and saved the access token on the card unencrypted. Jellyfin's `q2app` now says `root=1`, so Q2 Pod runs it as root, as before: a sign-in saved before is read again, and one saved unencrypted meanwhile is encrypted, its old bytes wiped, the next time Jellyfin starts. Older Q2 Pod ignores `root=1`.
 - **A sync stopped part way shows Sync Now after the app restarts.** An album whose sync was paused after one of its 3 songs said *1 of 3 songs on Q2* once the app had closed and opened again, with no **Sync Now**, though Sync had 2 songs to add. The card now records whether the last sync got every song it planned, so the album says *Waiting to sync*, with **Sync Now**, until a sync brings the rest. A song that failed to sync counts the same way.
 - **An empty playlist, or Favourites with no hearts, stays *On Q2* after a restart.** Once synced it said *0 songs · Waiting to sync*, with **Sync Now**, every time the app started, while Sync said *Everything is up to date*. The card now records which items were synced, empty ones too. A card synced by an older version catches up at its next sync, or when Sync finds it up to date.
 
