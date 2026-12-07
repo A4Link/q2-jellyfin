@@ -4,6 +4,8 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-07
+
 ### Highlights
 
 - **Works with Q2 Pod 1.9.1 and later,** which run card apps without administrator rights: Jellyfin keeps your sign-in, encrypted, after the firmware update.
@@ -317,7 +319,8 @@ Plays and hearts
 - q2-subsonic's phone sign-in page (a port on the Wi-Fi with a QR code and PIN): the app opens no port; everything is typed on the Q2.
 - q2-subsonic's one-time `Navidrome/` folder migration: this app never touches another app's files.
 
-[Unreleased]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.3...HEAD
+[Unreleased]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.4...HEAD
+[0.8.4]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.3...q2-v0.8.4
 [0.8.3]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.2...q2-v0.8.3
 [0.8.2]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.1...q2-v0.8.2
 [0.8.1]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.0...q2-v0.8.1
