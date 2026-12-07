@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -361,5 +362,145 @@ func TestSwipeNotSaved(t *testing.T) {
 	}
 	if d.swipeOn() != on {
 		t.Fatal("swipe changed though it wasn't saved")
+	}
+}
+
+// A damaged settings.json is offered for restore in Settings: the old file kept as
+// settings.json.bad, the defaults written with Report Plays Off, and every setting usable again
+// (C27 follow-up).
+func TestRestoreDamagedSettings(t *testing.T) {
+	d := newTestDaemon(t, &nav{albums: 1, songsPer: 1}, "", true)
+	f := filepath.Join(d.dir, "settings.json")
+	if r := d.do("settings"); slices.Contains(titles(r), "Restore Default Settings") {
+		t.Fatalf("offered with no file: %q", titles(r))
+	}
+	os.WriteFile(f, []byte(`{"defaultQuality":"opus-1`), 0o644)
+	r := d.do("settings")
+	if got := titles(r); len(got) < 2 || got[0] != "Settings file is damaged" || got[1] != "Restore Default Settings" {
+		t.Fatalf("Settings: %q", got)
+	}
+	if m := d.do("restoresettings").Message; m != "Default settings restored · Report Plays is Off" {
+		t.Errorf("restore: %q", m)
+	}
+	if b, _ := os.ReadFile(f + ".bad"); string(b) != `{"defaultQuality":"opus-1` {
+		t.Errorf("settings.json.bad: %q", b)
+	}
+	if s, err := d.settingsErr(); err != nil || s.ReportPlays != "off" || s.DefaultQuality != "" {
+		t.Errorf("restored %+v, %v", s, err)
+	}
+	if r := d.do("settings"); slices.Contains(titles(r), "Settings file is damaged") {
+		t.Errorf("still damaged: %q", titles(r))
+	}
+	if r := d.do("swipe"); r.Status == q2spot.Error { // the settings are usable again
+		t.Errorf("swipe: %q", r.Message)
+	}
+	if m := d.do("restoresettings").Message; m != "Settings can be read: nothing to restore" {
+		t.Errorf("a second restore: %q", m)
+	}
+}
+
+// Restore Default Settings whose save fails leaves the damaged file in place, so Report Plays
+// still reads Off; the row says what the restore brings back (review 1207 P1-6, P1-9).
+func TestRestoreFailedSaveKeepsReportsOff(t *testing.T) {
+	d := newTestDaemon(t, &nav{}, "", true)
+	f := filepath.Join(d.dir, "settings.json")
+	os.WriteFile(f, []byte("{"), 0o644)
+	if r := d.do("settings"); !slices.ContainsFunc(r.Rows, func(r q2spot.Row) bool {
+		return r.URI == "restoresettings" && r.Subtitle == "Report Plays stays Off · Sync Quality back to Original"
+	}) {
+		t.Errorf("restore row: %+v", r.Rows)
+	}
+	os.Mkdir(f+".tmp", 0o755) // the save can't write
+	if r := d.do("restoresettings"); r.Status != q2spot.Error {
+		t.Fatalf("restore: %q %q", r.Status, r.Message)
+	}
+	if b, err := os.ReadFile(f); string(b) != "{" || d.reportsOn() {
+		t.Errorf("after the failed restore: settings.json %q (%v), Report Plays on %v", b, err, d.reportsOn())
+	}
+}
+
+// A settings.json that can't be read at all (here a directory; on a Q2 an I/O error from a damaged
+// FAT cluster chain) is moved aside as settings.json.bad and the fresh file written, Report Plays
+// Off. A fresh file that can't be written moves nothing (review 1207 P3-1).
+func TestRestoreUnreadableSettings(t *testing.T) {
+	d := newTestDaemon(t, &nav{}, "", true)
+	f := filepath.Join(d.dir, "settings.json")
+	os.Remove(f)
+	os.Mkdir(f, 0o755)
+	os.WriteFile(filepath.Join(f, "x"), []byte("x"), 0o644)
+	os.Mkdir(f+".new.tmp", 0o755) // the fresh file can't be written
+	if r := d.do("restoresettings"); r.Status != q2spot.Error {
+		t.Fatalf("restore with no room: %q %q", r.Status, r.Message)
+	}
+	if fi, err := os.Stat(f); err != nil || !fi.IsDir() || d.reportsOn() {
+		t.Errorf("after the failed restore: settings.json %v (%v), Report Plays on %v", fi, err, d.reportsOn())
+	}
+	os.Remove(f + ".new.tmp")
+	if r := d.do("restoresettings"); r.Status == q2spot.Error {
+		t.Fatalf("restore: %q", r.Message)
+	}
+	if s, err := d.settingsErr(); err != nil || !reflect.DeepEqual(s, freshSettings()) || d.reportsOn() {
+		t.Errorf("after the restore: %+v (%v), Report Plays on %v", s, err, d.reportsOn())
+	}
+	if _, err := os.Stat(filepath.Join(f+".bad", "x")); err != nil {
+		t.Errorf("the damaged settings.json not kept: %v", err)
+	}
+}
+
+// While Restore Default Settings runs, settings.json is always the damaged file or the new one,
+// both Off: reportsOn takes no lock, so a moment with no file (the defaults, Report Plays On) could
+// send a play the user had turned off, and a power cut there would leave it On (C27, review 1207
+// P2-2).
+func TestRestoreNeverReadsReportsOn(t *testing.T) {
+	d := newTestDaemon(t, &nav{}, "", true)
+	f := filepath.Join(d.dir, "settings.json")
+	var on atomic.Int32
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if d.reportsOn() {
+				on.Add(1)
+			}
+		}
+	}()
+	for i := 0; i < 1000; i++ {
+		os.WriteFile(f, []byte(`{"ReportPlays":"off"`), 0o644) // damaged, and the user had Off
+		if r := d.do("restoresettings"); r.Status == q2spot.Error {
+			t.Fatalf("restore: %q", r.Message)
+		}
+	}
+	close(stop)
+	<-done
+	if n := on.Load(); n > 0 {
+		t.Errorf("Report Plays read On %d times during restores of a file that said Off", n)
+	}
+}
+
+// A settings.json.bad left a directory by an earlier restore of an unreadable settings.json (it
+// moves the directory aside) doesn't stop a later damaged file's restore, which copies its bytes
+// to .bad (review 1207 P4-1).
+func TestRestoreOverDirectoryBad(t *testing.T) {
+	d := newTestDaemon(t, &nav{}, "", true)
+	f := filepath.Join(d.dir, "settings.json")
+	os.Mkdir(f, 0o755)
+	os.WriteFile(filepath.Join(f, "x"), []byte("x"), 0o644)
+	if r := d.do("restoresettings"); r.Status == q2spot.Error {
+		t.Fatalf("the directory's restore: %q", r.Message)
+	}
+	os.WriteFile(f, []byte("{garbage"), 0o644) // damaged again later
+	if r := d.do("restoresettings"); r.Status == q2spot.Error {
+		t.Fatalf("the later restore: %q", r.Message)
+	}
+	if s, err := d.settingsErr(); err != nil || s.ReportPlays != "off" {
+		t.Errorf("after the later restore: %+v, %v", s, err)
+	}
+	if b, _ := os.ReadFile(f + ".bad"); string(b) != "{garbage" {
+		t.Errorf("settings.json.bad: %q", b)
 	}
 }

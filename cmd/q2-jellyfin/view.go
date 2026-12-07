@@ -36,7 +36,8 @@ type view struct {
 	keyed   map[string][]string         // item key -> the songs on the card recorded for it
 	albumOn map[string]map[string]bool  // album id -> its fetched songs that are on the card
 	derived map[string][]string         // chosen artist not fetched -> its songs, from its albums' (each known)
-	unknown map[string]bool             // chosen item whose songs aren't known: not fetched, none recorded
+	unknown map[string]bool             // chosen item whose songs aren't known: not fetched, nor recorded whole
+	synced  map[string]bool             // item key -> the card holds it whole (Manifest.Synced)
 	touched map[string]bool             // song id -> the sync fetches, replaces or removes it
 	pending map[string]bool             // item key -> the sync touches a song of it
 	held    map[string]bool             // chosen item key -> it is held
@@ -54,7 +55,10 @@ func (d *daemon) view() view {
 	d.mu.Unlock()
 	v := view{sel: sel, m: m, res: res, artists: artists, keyed: map[string][]string{}, albumOn: map[string]map[string]bool{},
 		derived: map[string][]string{}, unknown: map[string]bool{}, touched: map[string]bool{}, pending: map[string]bool{},
-		held: map[string]bool{}, covers: &d.art.songs}
+		held: map[string]bool{}, synced: map[string]bool{}, covers: &d.art.songs}
+	for _, k := range m.Synced {
+		v.synced[k] = true
+	}
 	for id, e := range m.Songs {
 		for _, k := range e.Items {
 			v.keyed[k] = append(v.keyed[k], id)
@@ -172,7 +176,9 @@ func (d *daemon) view() view {
 
 // songsOf calls f with each song of chosen item it as the plan has it: as fetched, else as the card
 // records it for it, else (an artist) its albums' as fetched or recorded for them. It reports
-// whether every song of it is known.
+// whether every song of it is known. Recorded songs are all of an item the card holds whole
+// (Manifest.Synced, an empty one too: C39), else of one with songs recorded unless a sync since
+// stopped short (Unfinished: it may be part-recorded, C38).
 func (v view) songsOf(it selection.Item, known map[string]*jellyfin.Song, f func(jellyfin.Song)) bool {
 	list := func(k string) bool {
 		if songs, ok := v.res[k]; ok {
@@ -184,7 +190,7 @@ func (v view) songsOf(it selection.Item, known map[string]*jellyfin.Song, f func
 		for _, id := range v.keyed[k] {
 			f(standIn(id, v.m.Songs[id], known))
 		}
-		return len(v.keyed[k]) > 0
+		return v.synced[k] || len(v.keyed[k]) > 0 && !v.m.Unfinished
 	}
 	switch {
 	case list(selection.Key(it.Kind, it.ID)):

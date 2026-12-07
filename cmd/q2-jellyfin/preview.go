@@ -25,6 +25,9 @@ type preview struct {
 	err    error
 	gone   []selection.Item   // chosen items the server no longer has: out of Sync at Start Sync
 	cancel context.CancelFunc // stops its fetches (dropPreview)
+	// old counts the songs an earlier install left (syncer.Leftovers), found once a preview: the
+	// card is walked again only with a new one (after a sync, a change, Check Again or previewTTL).
+	old int
 }
 
 // startPreview starts computing the preview unless a fresh one exists, and reports whether it did,
@@ -122,8 +125,12 @@ func (d *daemon) itemSongs(ctx context.Context, cl *jellyfin.Client, it selectio
 // for Sync Favourites and backfills lyrics. ctx ends with the preview (dropPreview).
 func (d *daemon) computePreview(ctx context.Context, cl *jellyfin.Client, p *preview) {
 	pl, resolved, gone, err := d.planPreview(ctx, cl)
+	old := 0
+	if err == nil && !d.runner.Busy() { // a run's downloads aren't recorded until its next save
+		old = len(syncer.Leftovers(d.card, d.manifest(), &pl))
+	}
 	d.mu.Lock()
-	p.done, p.plan, p.err, p.gone, p.at = true, &pl, err, gone, time.Now()
+	p.done, p.plan, p.err, p.gone, p.at, p.old = true, &pl, err, gone, time.Now(), old
 	auto := d.autoStart && p == d.preview && d.cl == cl // never for an account signed out meanwhile
 	again := auto && p.gen != d.gen                     // changed again meanwhile: start from a new preview
 	if auto && !again {
@@ -176,7 +183,7 @@ func (d *daemon) planPreview(ctx context.Context, cl *jellyfin.Client) (plan.Pla
 	if err != nil {
 		d.log.Printf("settings: %v", err)
 		d.manifestErr()
-		return plan.Plan{}, nil, nil, errors.New(settingsDamaged)
+		return plan.Plan{}, nil, nil, errSettingsDamaged
 	}
 	resolved, names, gone, err := d.resolveItems(ctx, cl, &sel)
 	if err == nil && len(gone) > 0 { // or the account lost its music library: nothing goes then
@@ -199,9 +206,10 @@ func (d *daemon) planPreview(ctx context.Context, cl *jellyfin.Client) (plan.Pla
 		d.log.Printf("sync: %v", derr)
 	}
 	pl := plan.Compute(sel, set.def(), set.reencode(), resolved, names, d.manifest(), d.card)
-	// The items holding songs already on the card, recorded now: an up-to-date preview starts
-	// no sync, and status reads them after a restart (I12). A running sync records its own.
-	if rerr := d.runner.Refresh(pl.Keep); rerr != nil && !errors.Is(rerr, syncer.ErrBusy) {
+	// The items holding songs already on the card, recorded now, and an up-to-date preview's items
+	// as synced: it starts no sync, and status reads them after a restart (I12, C39). A running sync
+	// records its own.
+	if rerr := d.runner.Refresh(pl); rerr != nil && !errors.Is(rerr, syncer.ErrBusy) {
 		d.log.Printf("sync: refresh: %v", rerr)
 	}
 	if !pl.Changes() {

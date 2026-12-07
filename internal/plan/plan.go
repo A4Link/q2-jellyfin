@@ -40,9 +40,10 @@ type Plan struct {
 	PlaylistsChanged int  // playlist files to write or delete though no song moves: new, changed, renamed or taken out (I10)
 	Leftover         int  // files a stopped sync left listed in m.Stale: a run deletes them first
 	NeedBytes        int64
-	ReplaceBytes     int64 // what the replaces add, or free when negative
-	RemoveBytes      int64 // what the removals free (a run short of space removes them first)
-	Whole            bool  // the selection holds Entire Library: no song of it can be taken out of Sync (I2)
+	ReplaceBytes     int64    // what the replaces add, or free when negative
+	RemoveBytes      int64    // what the removals free (a run short of space removes them first)
+	Whole            bool     // the selection holds Entire Library: no song of it can be taken out of Sync (I2)
+	Items            []string // the keys of the items planned, empty ones too, for Manifest.Synced
 }
 
 // Changes reports whether p has anything to do: a song to move, a playlist file to write or
@@ -115,8 +116,10 @@ func Compute(sel selection.Set, syncQ string, reencode bool, resolved map[string
 	m *library.Manifest, root string) Plan {
 	wants := map[string]*Want{}
 	multi := map[string]bool{}
+	var items []string
 	for _, it := range sel.Items {
 		key := selection.Key(it.Kind, it.ID)
+		items = append(items, key)
 		for _, s := range resolved[key] {
 			if s.Disc > 1 {
 				multi[s.AlbumID] = true
@@ -169,7 +172,7 @@ func Compute(sel selection.Set, syncQ string, reencode bool, resolved map[string
 		claim[key(m.Songs[id].Path)] = id
 	}
 
-	p := Plan{Whole: sel.Has(selection.KindLibrary, "all")}
+	p := Plan{Whole: sel.Has(selection.KindLibrary, "all"), Items: items}
 	final := map[string]string{} // song id -> path it will have
 	var back []string            // unchanged songs that may still have the " [id]" name of a past clash
 	for _, id := range ids {

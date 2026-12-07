@@ -55,7 +55,7 @@ func (d *daemon) syncPage(cl *jellyfin.Client) q2spot.Reply {
 		return checking
 	}
 	d.mu.Lock()
-	done, at, pl, err, gone := p.done, p.at, p.plan, p.err, p.gone
+	done, at, pl, err, gone, old := p.done, p.at, p.plan, p.err, p.gone, p.old
 	if done && err != nil && d.preview == p {
 		d.preview = nil // shown once; the next Sync tries again
 	}
@@ -68,7 +68,11 @@ func (d *daemon) syncPage(cl *jellyfin.Client) q2spot.Reply {
 		return checking
 	case err != nil: // offline too: the options stay, On This Q2 needs no server
 		r := d.errRows(err)
-		r.Rows = append(d.syncSources(), r.Rows[0], act("check", "Check Again", ""), r.Rows[1])
+		again := act("check", "Check Again", "")
+		if errors.Is(err, errSettingsDamaged) { // the way out, in place of a check that would fail again
+			again = restoreRow()
+		}
+		r.Rows = append(d.syncSources(), r.Rows[0], again, r.Rows[1])
 		return r
 	}
 	rows := d.syncSources()
@@ -82,7 +86,51 @@ func (d *daemon) syncPage(cl *jellyfin.Client) q2spot.Reply {
 	// The free space as it is now: Clear Playback Cache may have freed some since the preview.
 	r := previewRows(pl, d.free(d.card), keepFreeBytes(d.settings().KeepFree), len(man.Songs), d.cacheRows)
 	r.Rows = append(rows, r.Rows...)
+	if old > 0 { // before Start Sync, which stays the last row
+		row := q2spot.Row{Kind: "action", URI: "dropold", Title: "Remove " + plural(old, "song") + " from an earlier install",
+			Subtitle: "Not in this install's records · press twice"}
+		at := len(r.Rows)
+		if at > 0 && r.Rows[at-1].URI == "start" {
+			at--
+		}
+		r.Rows = slices.Insert(r.Rows, at, row)
+	}
 	return r
+}
+
+// dropOld is Remove songs from an earlier install: on a second press in a row, the song files
+// under Jellyfin/ no manifest entry records (syncer.Leftovers) are deleted through the guard, with
+// their lyrics and their album's cover and folder once empty. Never while a sync runs or is
+// paused, nor from a preview the selection changed since: a song chosen since, already on the
+// card, would be taken for a leftover.
+func (d *daemon) dropOld() q2spot.Reply {
+	d.mu.Lock()
+	p := d.preview
+	ready := p != nil && p.done && p.err == nil && p.gen == d.gen && p.old > 0
+	old := 0
+	if ready {
+		old = p.old
+	}
+	d.mu.Unlock()
+	if !ready {
+		d.pressedAgain("dropold", false) // drops a first press
+		return q2spot.Reply{Message: "Open Sync again to check"}
+	}
+	if !d.pressedAgain("dropold", true) {
+		return q2spot.Reply{Message: "Press again to remove " + plural(old, "song") + " from an earlier install"}
+	}
+	n, err := d.runner.RemoveLeftovers(p.plan)
+	switch {
+	case errors.Is(err, syncer.ErrBusy):
+		return q2spot.Reply{Message: "Not while a sync runs or is paused"}
+	case err != nil:
+		d.log.Printf("sync: remove leftovers: %v", err)
+		return q2spot.Fail(q2spot.Error, d.stopMessage(err))
+	}
+	d.mu.Lock()
+	p.old = 0 // the row goes; anything left shows again with the next preview
+	d.mu.Unlock()
+	return q2spot.Reply{Message: "Removed " + plural(n, "song") + " from an earlier install"}
 }
 
 // stopMessage is why a sync stopped, in a sentence: a card error by what it means, never Go's

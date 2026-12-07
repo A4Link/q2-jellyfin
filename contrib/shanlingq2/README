@@ -11,7 +11,8 @@ Jellyfin client that syncs and streams. Forked from q2-subsonic (MIT), itself bu
   launcher.sh  installed as .jellyfin/run: q2-jellyfin copied to /tmp and run there in a restart loop
   q2app        installed as .jellyfin/q2app: the card app manifest (name=Jellyfin, qr=0; stop=0: no
                Stop Jellyfin row, Cancel on an error page; more=npqueue Play Queue: Now Playing's ⋯
-               on Jellyfin's queue opens the songs queued; favdir=Jellyfin)
+               on Jellyfin's queue opens the songs queued; favdir=Jellyfin; root=1: Q2 Pod 1.9.1+
+               runs it as root, which the sign-in's key in /data needs)
   icon.png, icon-40.png
                Streaming's row icon, 52 px (Legacy) and 40 px (iPod): the Jellyfin logo in its
                colours (CC BY-SA 4.0, see NOTICE); Q2 Pod greys it in the Minimal theme

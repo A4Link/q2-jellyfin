@@ -1653,22 +1653,27 @@ func TestPlaylistServerIgnoresLimit(t *testing.T) {
 // startIndex and leaves StartIndex out stops at its second page.
 func TestPagingStopsWithoutStartIndex(t *testing.T) {
 	items := strings.TrimSuffix(strings.Repeat(`{"Id":"s","Type":"Audio","Path":"/music/A/1.flac"},`, 500), ",")
+	var songs, list atomic.Int32 // pages served: each list stops at its second, not at the 100-page cap (N9)
 	_, srv := newFake(t, map[string]http.HandlerFunc{
 		"/Items": func(w http.ResponseWriter, r *http.Request) {
+			if !isFolderScan(r) {
+				songs.Add(1)
+			}
 			fmt.Fprintf(w, `{"Items":[%s],"TotalRecordCount":50000}`, items)
 		},
 		"/Playlists/p1/Items": func(w http.ResponseWriter, r *http.Request) {
+			list.Add(1)
 			fmt.Fprintf(w, `{"Items":[%s],"TotalRecordCount":50000}`, items)
 		},
 	})
 	c := signedIn(t, srv)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := c.AllSongs(ctx); !errors.Is(err, ErrChanged) {
-		t.Fatalf("songs: %v", err)
+	if _, err := c.AllSongs(ctx); !errors.Is(err, ErrChanged) || songs.Load() != 2 {
+		t.Errorf("songs: %v after %d pages, want ErrChanged after 2", err, songs.Load())
 	}
-	if _, err := c.PlaylistSongs(ctx, "p1", false); !errors.Is(err, ErrChanged) {
-		t.Fatalf("playlist: %v", err)
+	if _, err := c.PlaylistSongs(ctx, "p1", false); !errors.Is(err, ErrChanged) || list.Load() != 2 {
+		t.Errorf("playlist: %v after %d pages, want ErrChanged after 2", err, list.Load())
 	}
 }
 

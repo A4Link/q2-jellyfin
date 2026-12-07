@@ -33,6 +33,11 @@ var (
 	// ErrSpaceLow is a run stopped at the card's reserve (Runner.Reserve), before it was full.
 	ErrSpaceLow = errors.New("the card is nearly full")
 	ErrRefused  = errors.New("the server refused this account") // wraps the server's error: its code says why
+	// ErrSignedOut is a MediaSource with no sign-in: the server ended the session while a sync ran.
+	// StopReason takes it as ErrRefused, so the sync pauses for the account rather than fail each
+	// song left, and resumes once the same account signs in again. Not jellyfin.ErrAuth, which
+	// reads "Wrong username or password".
+	ErrSignedOut = errors.New("signed out")
 )
 
 // SpaceLowError is a run stopped at the card's reserve: Left bytes were free, and the next song
@@ -213,14 +218,55 @@ func (r *Runner) stop(as string) {
 	<-done
 }
 
-// Refresh records keep (plan.Keep: the items holding songs that need no transfer) while no sync
-// runs, so an up-to-date preview still updates what each song is on the card for (I12). ErrBusy
-// while one runs; that run records them itself.
-func (r *Runner) Refresh(keep []plan.Want) error {
-	if len(keep) == 0 {
+// Refresh records a preview's p while no sync runs: p.Keep (the items holding songs that need no
+// transfer), so an up-to-date preview still updates what each song is on the card for (I12), and,
+// when p has nothing to do, its items as synced, as a run to its end would (a run cut after its
+// last song left them unfinished). ErrBusy while one runs; that run records them itself.
+func (r *Runner) Refresh(p plan.Plan) error {
+	done := !p.Changes()
+	if len(p.Keep) == 0 && !done {
 		return nil
 	}
-	return r.edit(true, func(m *library.Manifest) (bool, error) { return applyKeep(m, keep), nil })
+	return r.edit(true, func(m *library.Manifest) (bool, error) {
+		changed := applyKeep(m, p.Keep)
+		if done {
+			changed = recordSynced(m, p) || changed
+		}
+		return changed, nil
+	})
+}
+
+// recordSynced records p's items as synced (Manifest.Synced) but those of a song p fetches that
+// isn't on the card as planned (it failed), and Unfinished when there is one. A kept song counts
+// too: one whose rename failed isn't where the plan puts it, so the keep phase didn't record it for
+// a new item; the same rule as at the run's start (work; review 1207 P3-3). It reports whether the
+// manifest changed.
+func recordSynced(m *library.Manifest, p plan.Plan) bool {
+	missing := map[string]bool{}
+	for _, ws := range [][]plan.Want{p.Add, p.Replace} {
+		for _, w := range ws {
+			if e := m.Songs[w.Song.ID]; e == nil || e.Path != w.Path || e.Quality != w.Quality {
+				for _, k := range w.Items {
+					missing[k] = true
+				}
+			}
+		}
+	}
+	for _, w := range p.Keep {
+		e := m.Songs[w.Song.ID]
+		for _, k := range w.Items {
+			if e == nil || e.Path != w.Path || !slices.Contains(e.Items, k) {
+				missing[k] = true
+			}
+		}
+	}
+	synced := slices.DeleteFunc(slices.Clone(p.Items), func(k string) bool { return missing[k] })
+	unfinished := len(missing) > 0
+	if slices.Equal(m.Synced, synced) && m.Unfinished == unfinished {
+		return false
+	}
+	m.Synced, m.Unfinished = synced, unfinished
+	return true
 }
 
 // Imported takes the firmware's answer to a library request that imported sent[0], added sent[1],
@@ -414,10 +460,21 @@ func (r *Runner) DropMissing(m *library.Manifest) error {
 	}
 	return r.edit(true, func(m *library.Manifest) (bool, error) {
 		n := 0
+		lost := map[string]bool{} // the items of the songs gone: no longer on the card whole
 		for id, path := range gone {
 			if e := m.Songs[id]; e != nil && e.Path == path {
+				for _, k := range e.Items {
+					lost[k] = true
+				}
 				delete(m.Songs, id)
 				n++
+			}
+		}
+		// Browse takes an item in Synced as whole after a restart, whatever songs are left of it
+		// (review 1207 P1-4); Unfinished then says the songs left of it aren't the whole item either.
+		if was := len(m.Synced); was > 0 {
+			if m.Synced = slices.DeleteFunc(m.Synced, func(k string) bool { return lost[k] }); len(m.Synced) < was {
+				m.Unfinished = true
 			}
 		}
 		if n > 0 {

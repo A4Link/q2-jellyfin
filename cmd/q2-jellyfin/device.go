@@ -260,6 +260,9 @@ func (d *daemon) device(req q2spot.Request) q2spot.Reply {
 		d.mu.Unlock()
 	}
 	r := d.reply(req)
+	if d.sessionGone(start) { // the server ended the session: the sign-in page in this page's place (session.go)
+		return d.signedOutReply(req.Op)
+	}
 	if artOps[req.Op] && (r.Status == "" || r.Status == "ok") {
 		r = d.withArt(d.client(), r, start.Add(d.answerIn-time.Second)) // art.go: covers, before the reply
 	}
@@ -310,7 +313,7 @@ func (d *daemon) reply(req q2spot.Request) q2spot.Reply {
 		return d.menu()
 	case "details":
 		return details(req.Arg(0))
-	case "settings", "storage", "defq", "streamq", "setdefq", "setstreamq", "clearcache", "keepfree", "swipe", "reportplays", "reencode":
+	case "settings", "storage", "defq", "streamq", "setdefq", "setstreamq", "clearcache", "keepfree", "swipe", "reportplays", "reencode", "restoresettings":
 		return d.settingsOp(req.Op, req.Arg(0))
 	case "sort", "sortby", "setsort", "sortorder", "setorder": // settings on the card: no server needed
 		return d.sortOp(req.Op, req.Arg(0))
@@ -359,7 +362,7 @@ func (d *daemon) reply(req q2spot.Request) q2spot.Reply {
 		if req.Op == "search" { // text typed in Q2 Pod's box for a sign-in field (login.go)
 			return d.typed(req.Arg(0))
 		}
-		return q2spot.Fail(q2spot.Login, "Sign in first")
+		return d.signedOutReply(req.Op) // the sign-in page in the place of the page asked for (session.go)
 	}
 	if in, box := d.boxSearch(req.Op); box { // before netOps: its Wi-Fi page would be titled with the text
 		switch in {
@@ -421,6 +424,8 @@ func (d *daemon) reply(req q2spot.Request) q2spot.Reply {
 		return d.hold(cl, req.Arg(0))
 	case "start", "pause", "resume", "cancel", "retry", "check":
 		return d.syncAction(req.Op)
+	case "dropold":
+		return d.dropOld()
 	case "removed":
 		return d.removed(req.Arg(0))
 	case "added":
@@ -600,10 +605,12 @@ func (d *daemon) settingsOp(op, arg string) q2spot.Reply {
 		case "setstreamq", "reencode", "keepfree", "swipe", "reportplays":
 			return q2spot.Fail(q2spot.Error, settingsDamaged)
 		case "setdefq":
-			s = settings{} // a fresh file
+			s = freshSettings() // a fresh file
 		}
 	}
 	switch op {
+	case "restoresettings":
+		return d.restoreSettings()
 	case "defq":
 		return syncQualityPage(s)
 	case "streamq":
@@ -687,6 +694,9 @@ func (d *daemon) settingsOp(op, arg string) q2spot.Reply {
 	}
 	if cl != nil {
 		syncRows = append(syncRows, list("sync", "Sync", d.syncSubtitle(cl), ""))
+	}
+	if serr != nil { // the way out, first: every setting below reads as its default (C27 follow-up)
+		syncRows = append([]q2spot.Row{info("Settings file is damaged"), restoreRow()}, syncRows...)
 	}
 	return q2spot.Reply{Rows: append(syncRows, []q2spot.Row{list("storage", "Quality and Storage", "", ""),
 		d.swipeRow(s),

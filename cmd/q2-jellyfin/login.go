@@ -98,6 +98,8 @@ type login struct {
 	tried  string // the address a field row's check failed on, for Try Again (typedServerField)
 	triedN int    // its Try Again's number, from a random one (newDaemon): only that page's Try Again checks it
 
+	ended bool // the server ended the last session: the sign-in page says so (session.go)
+
 	qcCode   string             // the Quick Connect code on screen, "" when none is waiting
 	qcCancel context.CancelFunc // ends the poll
 	poll     time.Duration      // qcPoll unless a test sets it
@@ -423,7 +425,14 @@ func (d *daemon) signedIn(c jellyfin.Creds) error {
 	d.login.tried = ""                                             // a Try Again from before checks nothing now (review #1)
 	d.login.formUser, d.login.formPw, d.login.formMsg = "", "", "" // whichever way it signed in (clearForm)
 	d.login.mu.Unlock()
-	if d.reportsOn() {
+	// After a session the server ended, the same account's work is kept (session.go), the place in
+	// Q2 Pod's log too: startReports would move it to now, and a play logged meanwhile, not read
+	// yet, would never go (review 1207 P1-2). The kept plays and hearts are sent now: a send while
+	// signed out found no client and asked for none again (P3-2). sendReports sends plays only with
+	// Report Plays on, hearts whatever it is.
+	if kept := d.endedSignIn(c); kept {
+		d.wantReports(true)
+	} else if d.reportsOn() {
 		d.startReports()
 	}
 	return nil
@@ -817,7 +826,7 @@ func (d *daemon) signedOutRows() []q2spot.Row {
 	d.login.mu.Lock()
 	d.login.pending = fieldServer
 	d.login.formUser, d.login.formPw, d.login.formMsg = "", "", "" // the password page left (clearForm)
-	server, code, msg := d.login.server, d.login.qcCode, d.login.msg
+	server, code, msg, ended := d.login.server, d.login.qcCode, d.login.msg, d.login.ended
 	d.login.mu.Unlock()
 	if server == "" {
 		box := q2spot.Row{Kind: "search", Title: "Type Your Server Address", Subtitle: cmp.Or(msg, serverHint)}
@@ -840,6 +849,9 @@ func (d *daemon) signedOutRows() []q2spot.Row {
 		list("pwlogin", "Sign In with Password", "", "")}
 	if apiKeySignIn {
 		rows = append(rows, list("keylogin", "Sign In with an API Key", "Admin-level: not recommended", ""))
+	}
+	if ended { // session.go: why the Q2 is signed out
+		rows = append([]q2spot.Row{{Kind: "info", Title: endedTitle, Subtitle: endedNote}}, rows...)
 	}
 	return append(rows, plainWarning(server)...)
 }
