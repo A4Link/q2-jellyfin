@@ -454,6 +454,9 @@ func TestRestoreUnreadableSettings(t *testing.T) {
 func TestRestoreNeverReadsReportsOn(t *testing.T) {
 	d := newTestDaemon(t, &nav{}, "", true)
 	f := filepath.Join(d.dir, "settings.json")
+	// The file the user had, before anything reads: a card with no settings.json reads the
+	// defaults, Report Plays On, as it should, and a reader started first could see that (CI did).
+	os.WriteFile(f, []byte(`{"ReportPlays":"off"`), 0o644)
 	var on atomic.Int32
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
