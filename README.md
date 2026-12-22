@@ -7,7 +7,7 @@
 
 A [Jellyfin](https://jellyfin.org) client for the **Shanling Q2** running [Q2 Pod](https://github.com/DiamondBond/q2-pod). Pick playlists, albums, artists and songs on the Q2, and it syncs them to the card over Wi-Fi, or streams a song straight from your server. It needs **Q2 Pod 1.7.3 or later** and a Jellyfin server reachable over HTTPS (or, on your home network, plain HTTP at its IP address). Its requests are checked against the Jellyfin 12.4.0 API document.
 
-> **Status: 0.8.** Its tests run against a real Jellyfin 12.4.0 server, and test builds have run on a Q2 with Q2 Pod 1.8.0. It needs Q2 Pod 1.7.3 or later: on an older Q2 Pod it shows only *Needs Q2 Pod 1.7.3 or later. Update Q2 Pod to use Jellyfin.* A few features (the one-page sign-in, ⋯ showing the play queue, the heart, and reporting every streamed song) need Q2 Pod 1.8.1 or later; on 1.7.3 to 1.8.0 the app keeps its older pages and behaviour. Forked from [q2-subsonic](https://github.com/andsuor/q2-subsonic).
+<img src="docs/screenshots/2%20newly%20added.png" width="200"><img src="docs/screenshots/3%20albums.png" width="200"><img src="docs/screenshots/4%20artists.png" width="200"><img src="docs/screenshots/5%20playlists.png" width="200"><img src="docs/screenshots/6%20settings.png" width="200">
 
 ## Features
 
@@ -20,6 +20,8 @@ A [Jellyfin](https://jellyfin.org) client for the **Shanling Q2** running [Q2 Po
 - **Lyrics:** shown with the song when the server has them. Played from Jellyfin on Q2 Pod 1.7.4 and later, they come for the song you press and the 19 after it.
 - **Secure and frictionless:** sign in with Quick Connect, by approving the Q2 from another Jellyfin app, or with a username and password. Only an access token is stored, encrypted. All connections to the server use HTTPS, unless you choose a home network server's plain HTTP address, and the Q2's player never receives the token.
 - **Music only:** films, audiobooks and photos on the same server are left out.
+
+<img src="docs/screenshots/1%20login.png" width="200"><img src="docs/screenshots/7%20search.png" width="200"><img src="docs/screenshots/8%20search%202.png" width="200"><img src="docs/screenshots/10%20sync.png" width="200"><img src="docs/screenshots/11%20settings-quality.png" width="200">
 
 ## Install
 
