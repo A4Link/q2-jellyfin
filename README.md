@@ -1,14 +1,11 @@
 > **This app is 100% vibecoded.** It works, and every change was reviewed and tested, but the quality of its code cannot be assured. Use it at your own risk.
 
-# DOCUMENTATION TBC
-
-
 # q2-jellyfin
 
 A [Jellyfin](https://jellyfin.org) client for the **Shanling Q2** running [Q2 Pod](https://github.com/DiamondBond/q2-pod). Pick playlists, albums, artists and songs on the Q2, and it syncs them to the card over Wi-Fi, or streams a song straight from your server. It needs **Q2 Pod 1.7.3 or later** and a Jellyfin server reachable over HTTPS (or, on your home network, plain HTTP at its IP address). Its requests are checked against the Jellyfin 12.4.0 API document.
-
+<p align="center">
 <img src="docs/screenshots/2%20newly%20added.png" width="150"><img src="docs/screenshots/3%20albums.png" width="150"><img src="docs/screenshots/4%20artists.png" width="150"><img src="docs/screenshots/5%20playlists.png" width="150"><img src="docs/screenshots/6%20settings.png" width="150">
-
+</p>
 ## Features
 
 - **Browse:** Newly Added, Albums, Artists, Playlists and Favourites from your Jellyfin server, with covers, search and sorting by the server (Random shuffles the server's list on the Q2).
@@ -20,9 +17,9 @@ A [Jellyfin](https://jellyfin.org) client for the **Shanling Q2** running [Q2 Po
 - **Lyrics:** shown with the song when the server has them. Played from Jellyfin on Q2 Pod 1.7.4 and later, they come for the song you press and the 19 after it.
 - **Secure and frictionless:** sign in with Quick Connect, by approving the Q2 from another Jellyfin app, or with a username and password. Only an access token is stored, encrypted. All connections to the server use HTTPS, unless you choose a home network server's plain HTTP address, and the Q2's player never receives the token.
 - **Music only:** films, audiobooks and photos on the same server are left out.
-
+<p align="center">
 <img src="docs/screenshots/1%20login.png" width="150"><img src="docs/screenshots/7%20search.png" width="150"><img src="docs/screenshots/8%20search%202.png" width="150"><img src="docs/screenshots/10%20sync.png" width="150"><img src="docs/screenshots/11%20settings-quality.png" width="150">
-
+</p>
 ## Install
 
 **Over Wi-Fi:** once listed in Q2 Pod's App Store (`sources.list`), open **System settings → App Store** and press **Jellyfin**.
