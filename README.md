@@ -34,7 +34,7 @@ A [Jellyfin](https://jellyfin.org) client for the **Shanling Q2** running [Q2 Po
 
 **Jellyfin** then has a row in **Streaming**.
 
-**The app's folder:** this README calls it `.jellyfin/`. Q2 Pod 2.0.6 and later can move an app to `.q2/apps/<name>/` when the app allows it; Jellyfin runs from either folder, with its sign-in, settings and records, so after such a move read `.q2/apps/jellyfin/` for `.jellyfin/` below. To update by hand then, copy the new files into `.q2/apps/jellyfin/`, not a new `.jellyfin/` at the root, which Q2 Pod would leave unused.
+**The app's folder:** this README calls it `.jellyfin/`. Q2 Pod 2.0.6 and later move it, with your sign-in, settings and records, to `.q2/apps/jellyfin/` (when Jellyfin is updated from the App Store, or the next time the card is mounted after a manual install); Jellyfin runs from either folder, so after the move read `.q2/apps/jellyfin/` for `.jellyfin/` below. To update by hand then, copy the new files into `.q2/apps/jellyfin/`, not a new `.jellyfin/` at the root, which Q2 Pod would leave unused.
 
 ## Sign in
 

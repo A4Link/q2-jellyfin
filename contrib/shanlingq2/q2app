@@ -5,3 +5,4 @@ stop=0
 more=npqueue Play Queue
 favdir=Jellyfin
 root=1
+relocatable=1

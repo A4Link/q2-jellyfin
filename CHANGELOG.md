@@ -10,7 +10,7 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ### Changed
 
-- **Jellyfin runs from either app folder.** Q2 Pod 2.0.6 and later can move a card app from `.jellyfin/` to `.q2/apps/jellyfin/`. Jellyfin now keeps all its files in whichever folder it runs from (Q2 Pod names it in `Q2_APP_DIR`), so after such a move it is still signed in, with its settings, Sync choices and records of what it synced. It used to look for its sync records only in `.jellyfin/`, so a moved app would have lost track of the songs on the card. The folder doesn't move yet: a later release lets Q2 Pod move it.
+- **Jellyfin runs from either app folder.** Q2 Pod 2.0.6 and later can move a card app from `.jellyfin/` to `.q2/apps/jellyfin/`. Jellyfin now keeps all its files in whichever folder it runs from (Q2 Pod names it in `Q2_APP_DIR`), so after such a move it is still signed in, with its settings, Sync choices and records of what it synced. It used to look for its sync records only in `.jellyfin/`, so a moved app would have lost track of the songs on the card. Jellyfin's `q2app` now says `relocatable=1`, so Q2 Pod moves it there when you update it from the App Store; older Q2 Pod ignores it.
 
 ### Fixed
 
