@@ -53,7 +53,7 @@ func TestImportedTrustsOnlySentAdds(t *testing.T) {
 	for _, f := range []string{mix, rock} {
 		put(t, f, "#EXTM3U\n")
 	}
-	(&library.Manifest{Playlists: map[string]string{"Mix": mix, "Rock": rock}, Imported: map[string]bool{rock: true}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Playlists: map[string]string{"Mix": mix, "Rock": rock}, Imported: map[string]bool{rock: true}}).Save(root + "/.jellyfin/manifest.json")
 	again, clash, err := r.Imported([2][]string{{rock}, {mix}}, []string{"/mnt/mmc/_explaylist_data/Mix.m3u", rock})
 	if err != nil || len(again)+len(clash) != 0 {
 		t.Fatal(again, clash, err)
@@ -75,7 +75,7 @@ func TestRenameReplacesOrphan(t *testing.T) {
 	put(t, other, "o")
 	put(t, taken, "p")
 	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original"},
-		"o": {ID: "o", Path: other, Quality: "original"}, "p": {ID: "p", Path: taken, Quality: "original"}}}).Save(root, root+"/.jellyfin/manifest.json")
+		"o": {ID: "o", Path: other, Quality: "original"}, "p": {ID: "p", Path: taken, Quality: "original"}}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Rename: []plan.Move{{From: from, To: to, ID: "r"}, {From: other, To: taken, ID: "o"}}})
 	if s := wait(t, r); s.State != "done" || s.Failed != 1 || s.Failures[0].SongID != "o" {
 		t.Fatalf("%+v", s)
@@ -97,7 +97,7 @@ func TestRemovePrunesLeftoverParts(t *testing.T) {
 	for _, f := range []string{z.Path, dir + "/cover.jpg", dir + "/02 - y.flac.part", dir + "/02 - y.flac.part.key"} {
 		put(t, f, "x")
 	}
-	(&library.Manifest{Songs: map[string]*library.Entry{"z": z}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{"z": z}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Remove: []*library.Entry{z}, Playlists: map[string][]string{}})
 	if s := wait(t, r); s.State != "done" {
 		t.Fatalf("%+v", s)

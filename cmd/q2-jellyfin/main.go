@@ -22,7 +22,7 @@ import (
 const version = "q2-v0.8.4"
 
 func main() {
-	dir := flag.String("dir", "/mnt/mmc/.jellyfin", "the add-on's folder on the card")
+	dir := flag.String("dir", appDir(), "the add-on's folder on the card")
 	card := flag.String("card", "/mnt/mmc", "the card's root")
 	tmp := flag.String("tmp", "/tmp", "where the firmware's files and the socket live")
 	flag.Parse()
@@ -46,6 +46,15 @@ func main() {
 	d.signInFromFile()      // C4, before the first request; without Wi-Fi yet, the root takes it later
 	go func() { <-sig; d.close(sock); os.Exit(0) }()
 	log.Fatal(d.serve(sock))
+}
+
+// appDir is the app's folder when no -dir is given: Q2_APP_DIR, which Q2 Pod sets to .jellyfin/ or,
+// once the app has moved, .q2/apps/jellyfin/ (2.0.6+), else the folder older firmware uses.
+func appDir() string {
+	if d := os.Getenv("Q2_APP_DIR"); d != "" {
+		return d
+	}
+	return "/mnt/mmc/.jellyfin"
 }
 
 // serveOld is the app on Q2 Pod before 1.7.3 (no "urls" in its caps): it streams only through Q2

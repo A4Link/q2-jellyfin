@@ -221,6 +221,17 @@ func (n *nav) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		start, _ := strconv.Atoi(q.Get("startIndex")) // Jellyfin says where each page starts
 		ok(map[string]any{"Items": items, "TotalRecordCount": len(items), "StartIndex": start})
 	}
+	// window is page as Jellyfin answers it: only the window startIndex and limit ask for (album
+	// songs and the playlist list come a page at a time, review 1222 P1-3).
+	window := func(items []map[string]any) {
+		start, _ := strconv.Atoi(q.Get("startIndex"))
+		start = min(start, len(items))
+		end := len(items)
+		if lim, err := strconv.Atoi(q.Get("limit")); err == nil {
+			end = min(start+lim, end)
+		}
+		ok(map[string]any{"Items": append([]map[string]any{}, items[start:end]...), "TotalRecordCount": len(items), "StartIndex": start})
+	}
 	fail := func(code int) { http.Error(w, "Not found", status(code)) }
 	p := r.URL.Path
 	if n.revoked.Load() && p != "/System/Info/Public" && p != "/Users/AuthenticateByName" {
@@ -456,7 +467,7 @@ func (n *nav) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case id == n.goneID || n.allGone: // Jellyfin 12.4's answer for an id it doesn't know
 				http.Error(w, "Error processing request", http.StatusBadRequest)
 			default:
-				page(n.songs(albumOf(id)))
+				window(n.songs(albumOf(id)))
 			}
 		case q.Get("albumArtistIds") != "":
 			var als []map[string]any
@@ -488,7 +499,7 @@ func (n *nav) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for k := 1; k <= max(n.playlists, 1) && !n.empty; k++ {
 				pls = append(pls, n.playlist(k))
 			}
-			page(pls)
+			window(pls)
 		case kind == "MusicAlbum":
 			if n.listErr != 0 && off > 0 { // every page after the first
 				fail(n.listErr)
@@ -614,11 +625,18 @@ func newTestDaemonOn(t *testing.T, card string, n *nav, caps string, signedIn bo
 // newTestDaemonIn starts the daemon on an existing card folder and /tmp.
 func newTestDaemonIn(t *testing.T, card, tmp string, n *nav, caps string, signedIn bool) *tdaemon {
 	t.Helper()
+	return newTestDaemonAt(t, filepath.Join(card, ".jellyfin"), card, tmp, n, caps, signedIn)
+}
+
+// newTestDaemonAt starts the daemon with its app folder at dir (.q2/apps/jellyfin once Q2 Pod has
+// moved it).
+func newTestDaemonAt(t *testing.T, dir, card, tmp string, n *nav, caps string, signedIn bool) *tdaemon {
+	t.Helper()
 	if caps != "" {
 		os.WriteFile(filepath.Join(tmp, "q2-addon.caps"), []byte(caps+"\n"), 0o644)
 	}
 	srv := httptest.NewTLSServer(n)
-	d := newDaemon(filepath.Join(card, ".jellyfin"), card, tmp)
+	d := newDaemon(dir, card, tmp)
 	d.newClient = func(c jellyfin.Creds) (*jellyfin.Client, error) { return jellyfin.New(c, srv.Client()) }
 	d.runner.CardMounted = func() bool { return true }
 	d.free = func(string) int64 { return 1 << 40 }
@@ -725,7 +743,7 @@ func TestRootSignedIn(t *testing.T) {
 // space, and Clear Playback Cache while the cache holds songs.
 func TestQualityAndStoragePage(t *testing.T) {
 	d := newTestDaemon(t, &nav{}, "", true)
-	p := filepath.Join(d.card, ".jellyfin", "cache", "s-original.flac")
+	p := filepath.Join(d.dir, "cache", "s-original.flac")
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	os.WriteFile(p, make([]byte, 1000), 0o644)
 	r := d.do("storage")
@@ -825,7 +843,7 @@ func TestSyncOptionsEveryState(t *testing.T) {
 	d = newTestDaemon(t, &nav{albums: 1, songsPer: 1}, "", true)
 	d.do("toggle", "album:al0")
 	d.preview(t)
-	os.WriteFile(filepath.Join(d.card, ".jellyfin", "manifest.json"), []byte("{"), 0o644)
+	os.WriteFile(filepath.Join(d.dir, "manifest.json"), []byte("{"), 0o644)
 	d.do("start")
 	eventually(t, "the sync to stop", func() bool { return d.runner.Snapshot().State == "error" })
 	if got := strings.Join(titles(d.do("sync")), "|"); !strings.HasPrefix(got, syncOptions+"|Sync stopped") ||
@@ -957,7 +975,7 @@ func TestStatusSubtitles(t *testing.T) {
 		add(fmt.Sprintf("al0.%d", j), "album:al0")
 	}
 	add("al2.0", "album:al2")
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	r := d.do("albums")
@@ -989,7 +1007,7 @@ func TestStatusLossySongs(t *testing.T) {
 		m.Songs[e.id] = &library.Entry{ID: e.id, Path: filepath.Join(d.card, "Jellyfin", e.id+"."+e.ext), Size: 1000,
 			Items: []string{"album:" + strings.TrimSuffix(e.id, ".0")}, Quality: e.q}
 	}
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	d.mu.Lock()
@@ -1144,7 +1162,7 @@ func TestSyncPreviewLeftoverFiles(t *testing.T) {
 	os.MkdirAll(filepath.Dir(f), 0o755)
 	os.WriteFile(f, []byte("old"), 0o644)
 	m := &library.Manifest{Songs: map[string]*library.Entry{}, Stale: []string{f}}
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	if row, ok := d.syncNowRow(); !ok || row.Subtitle != "1 waiting" {
@@ -1334,7 +1352,7 @@ func TestOnQ2SubtitleKeepsCopyDuringSync(t *testing.T) {
 	held := func() *library.Manifest { d.manMu.Lock(); defer d.manMu.Unlock(); return d.man }
 	m0 := d.manifest()
 	saved := &library.Manifest{Songs: map[string]*library.Entry{"x": {ID: "x", Path: filepath.Join(d.card, "Jellyfin", "x.flac"), Size: 7e6}}}
-	if err := saved.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := saved.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	if got := d.onQ2Subtitle(selection.Set{}, nil); !strings.HasSuffix(got, " · 0 MB") || held() != m0 {
@@ -1678,7 +1696,7 @@ func TestNoSyncNowRowWhenUpToDate(t *testing.T) {
 		m.Songs[id] = &library.Entry{ID: id, Path: filepath.Join(d.card, "Jellyfin", id+".flac"), Size: 1, Items: []string{"album:al0"},
 			Quality: "original"}
 	}
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := find(d.do("albums"), "Sync Now"); ok {
@@ -1958,7 +1976,7 @@ func TestLibraryRequestKeepsDottedPlaylist(t *testing.T) {
 		os.MkdirAll(filepath.Dir(f), 0o755)
 		os.WriteFile(f, []byte("#EXTM3U\n"), 0o644)
 	}
-	(&library.Manifest{Playlists: map[string]string{"Mix": good, "Wait... What": bad}}).Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json"))
+	(&library.Manifest{Playlists: map[string]string{"Mix": good, "Wait... What": bad}}).Save(filepath.Join(d.dir, "manifest.json"))
 	d.syncDone(plan.Plan{PlaylistsStale: true})
 	b, err := os.ReadFile(filepath.Join(d.tmp, "q2-jellyfin.library"))
 	if err != nil || !strings.Contains(string(b), "\nscan\n") || !strings.Contains(string(b), good+"\n") || !strings.Contains(string(b), bad+"\n") {
@@ -2047,7 +2065,7 @@ func putOnCard(t *testing.T, d *tdaemon, songs map[string]string) {
 		}
 		m.Songs[id] = &library.Entry{ID: id, Path: p, Size: 1000, Items: []string{key}, Quality: "original"}
 	}
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2155,7 +2173,7 @@ func TestUpgradeThenPausedSyncKeepsWholeAlbum(t *testing.T) {
 	d.syncOK(t)
 	m := d.manifest()
 	m.Synced, m.Unfinished = nil, false // as 0.8.3 wrote it
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	n := &nav{albums: 3, songsPer: 3, block: make(chan struct{})}
@@ -2208,7 +2226,7 @@ func TestUpToDatePreviewRecordsSynced(t *testing.T) {
 	d.syncOK(t)
 	m := d.manifest()
 	m.Unfinished, m.Synced = true, nil // as a run cut after its downloads leaves it
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	if sub, now := newTestDaemonOn(t, d.card, n, "", true).albumRow("Album 000"); sub != "Artist · Waiting to sync" || !now {
@@ -2629,7 +2647,7 @@ func TestLibraryNeverSendsLongName(t *testing.T) {
 	for _, f := range []string{imp, add} {
 		os.WriteFile(f, []byte("#EXTM3U\n"), 0o644)
 	}
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	d.syncDone(plan.Plan{PlaylistsStale: true})
@@ -2691,7 +2709,7 @@ func TestLibraryAnswerSkipsLoad(t *testing.T) {
 	if _, err := d.manifestErr(); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(d.card, ".jellyfin", "manifest.json")
+	p := filepath.Join(d.dir, "manifest.json")
 	st, _ := os.Stat(p)
 	os.WriteFile(p, []byte(strings.Repeat("x", int(st.Size()))), 0o644)
 	os.Chtimes(p, st.ModTime(), st.ModTime())
@@ -2759,7 +2777,7 @@ func TestLibraryAnswerTakenByTick(t *testing.T) {
 	mix := filepath.Join(d.card, "_explaylist_data", "Mix.m3u")
 	os.MkdirAll(filepath.Dir(mix), 0o755)
 	os.WriteFile(mix, []byte("#EXTM3U\n"), 0o644)
-	(&library.Manifest{Playlists: map[string]string{"Mix": mix}, Imported: map[string]bool{}}).Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json"))
+	(&library.Manifest{Playlists: map[string]string{"Mix": mix}, Imported: map[string]bool{}}).Save(filepath.Join(d.dir, "manifest.json"))
 	os.WriteFile(filepath.Join(d.tmp, "q2-jellyfin.library"), []byte("41\nscan\nadd "+mix+"\n"), 0o644)
 	d.answer("41 ok")
 	d.tick()
@@ -2968,7 +2986,7 @@ func TestLibraryRequestLostResent(t *testing.T) {
 func TestLibraryResentInBackground(t *testing.T) {
 	d := syncPlaylist(t)
 	d.libReq(t)
-	mf := filepath.Join(d.card, ".jellyfin", "manifest.json")
+	mf := filepath.Join(d.dir, "manifest.json")
 	b, _ := os.ReadFile(mf)
 	os.Remove(mf)
 	if err := syscall.Mkfifo(mf, 0o644); err != nil {
@@ -3039,14 +3057,14 @@ func TestLibraryMoreReadBeforeFirstTick(t *testing.T) {
 	os.WriteFile(filepath.Join(tmp, "q2-jellyfin.library"), b, 0o644)
 	os.WriteFile(filepath.Join(tmp, "q2-jellyfin.library.done"), []byte(seq+" ok\nexists /mnt/sdcard/Playlists/Other.m3u\n"), 0o644)
 	os.WriteFile(filepath.Join(tmp, "q2-addon.caps"), []byte("library\n"), 0o644)
-	mf := filepath.Join(d.card, ".jellyfin", "manifest.json")
+	mf := filepath.Join(d.dir, "manifest.json")
 	man, _ := os.ReadFile(mf)
 	os.Remove(mf)
 	if err := syscall.Mkfifo(mf, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	procs := runtime.GOMAXPROCS(1)
-	d2 := newDaemon(filepath.Join(d.card, ".jellyfin"), d.card, tmp)
+	d2 := newDaemon(filepath.Join(d.dir), d.card, tmp)
 	d2.mu.Lock()
 	runtime.GOMAXPROCS(procs)
 	t.Cleanup(d2.bg.Wait) // its log.txt is written before the TempDir goes
@@ -3090,7 +3108,7 @@ func TestLibraryStopDuringSyncDone(t *testing.T) {
 		t.Fatal("the answer is not taken")
 	}
 	d.bg.Wait() // the preview after the sync reads the manifest too
-	mf := filepath.Join(d.card, ".jellyfin", "manifest.json")
+	mf := filepath.Join(d.dir, "manifest.json")
 	man, _ := os.ReadFile(mf)
 	os.Remove(mf)
 	if err := syscall.Mkfifo(mf, 0o644); err != nil {
@@ -3175,7 +3193,7 @@ func TestLibraryAnswerLostUsersPlaylist(t *testing.T) {
 	os.WriteFile(rock, []byte("#EXTM3U\n"), 0o644)
 	m := d.manifest()
 	m.Playlists["Rock"] = rock
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	d2 := d.restart(t, false)
@@ -3206,7 +3224,7 @@ func (d *tdaemon) manyPlaylists(t *testing.T) (want map[string]bool) {
 		m.Playlists[name], m.Imported[f] = f, i%2 == 0
 		want[f] = true
 	}
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	return want
@@ -3320,7 +3338,7 @@ func TestArtistsFastOnBigLibrary(t *testing.T) {
 		m.Songs[id] = &library.Entry{ID: id, Path: filepath.Join(d.card, "Jellyfin", id+".flac"), Size: 1,
 			Items: []string{fmt.Sprintf("album:al%d", i/10), "library:all"}}
 	}
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	d.do("onq2") // the manifest read once
@@ -3725,7 +3743,7 @@ func TestSyncStoppedDetails(t *testing.T) {
 	d := newTestDaemon(t, &nav{albums: 1, songsPer: 1}, "", true)
 	d.do("toggle", "album:al0")
 	d.preview(t)
-	os.WriteFile(filepath.Join(d.card, ".jellyfin", "manifest.json"), []byte("{"), 0o644)
+	os.WriteFile(filepath.Join(d.dir, "manifest.json"), []byte("{"), 0o644)
 	d.do("start")
 	eventually(t, "the sync to stop", func() bool { return d.runner.Snapshot().State == "error" })
 	r := d.do("sync")
@@ -3764,7 +3782,7 @@ func TestStoppedListsFailedSongs(t *testing.T) {
 	}
 	d.do("toggle", "album:al0")
 	d.preview(t)
-	os.WriteFile(filepath.Join(d.card, ".jellyfin", "manifest.json"), []byte("{"), 0o644)
+	os.WriteFile(filepath.Join(d.dir, "manifest.json"), []byte("{"), 0o644)
 	d.do("start")
 	eventually(t, "the sync to stop", func() bool { return d.runner.Snapshot().State == "error" })
 	if row, _ := find(d.do("settings"), "Sync"); row.Subtitle != "Sync stopped" {
@@ -3841,7 +3859,7 @@ func TestStoppedDetailsTime(t *testing.T) {
 	d := newTestDaemon(t, &nav{albums: 1, songsPer: 1}, "", true)
 	d.do("toggle", "album:al0")
 	d.preview(t)
-	os.WriteFile(filepath.Join(d.card, ".jellyfin", "manifest.json"), []byte("{"), 0o644)
+	os.WriteFile(filepath.Join(d.dir, "manifest.json"), []byte("{"), 0o644)
 	d.do("start")
 	eventually(t, "the sync to stop", func() bool { return d.runner.Snapshot().State == "error" })
 	time.Sleep(1100 * time.Millisecond)
@@ -3906,8 +3924,8 @@ func TestStaysUpAfterPausedSync(t *testing.T) {
 func TestDamagedManifest(t *testing.T) {
 	d := newTestDaemon(t, &nav{albums: 1, songsPer: 2}, "", true)
 	d.do("toggle", "album:al0")
-	os.MkdirAll(filepath.Join(d.card, ".jellyfin"), 0o755)
-	os.WriteFile(filepath.Join(d.card, ".jellyfin", "manifest.json"), []byte(`{"Songs":`), 0o644)
+	os.MkdirAll(filepath.Join(d.dir), 0o755)
+	os.WriteFile(filepath.Join(d.dir, "manifest.json"), []byte(`{"Songs":`), 0o644)
 	r := d.do("sync")
 	if _, ok := find(r, "Couldn't read the sync records on the card"); !ok || r.Message == "refresh" {
 		t.Fatalf("%q %q", r.Message, titles(r))
@@ -4209,7 +4227,10 @@ func TestPreviewDamagedSettings(t *testing.T) {
 	}
 	d.do("syncfav")
 	d.preview(t)
-	time.Sleep(300 * time.Millisecond) // time for a start that shouldn't come
+	d.bg.Wait() // the preview's goroutine, which starts Sync Favourites' sync, has ended (N24)
+	if st := d.runner.Snapshot().State; st == "running" {
+		t.Fatalf("Sync Favourites started a sync: %s", st)
+	}
 	for _, e := range d.manifest().Songs {
 		if e.Quality != "opus-128" {
 			t.Fatalf("Sync Favourites synced %+v", e)
@@ -4290,7 +4311,7 @@ func TestStatusResizedOriginal(t *testing.T) {
 	d.syncOK(t)
 	m := d.manifest()
 	m.Songs["al0.1"].SrcSize = 999 // synced from a 999-byte file; the server's is 1000
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	r := d.do("album", "album:al0")
@@ -4411,7 +4432,7 @@ func TestHeldItemDueHasSyncNow(t *testing.T) {
 	d.do("hold", "album:al0")
 	m := d.manifest()
 	m.Songs["al0.1"].SrcSize = 999
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	d.do("album", "album:al0")
@@ -4747,7 +4768,7 @@ func TestReinstallSync(t *testing.T) {
 	if got := n.mediaReqs.Load(); got != 2 {
 		t.Fatalf("first sync: %d downloads", got)
 	}
-	if err := os.Remove(filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil {
+	if err := os.Remove(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	mix, mix2 := filepath.Join(d.card, "_explaylist_data", "Mix.m3u"), filepath.Join(d.card, "_explaylist_data", "Mix 2.m3u")

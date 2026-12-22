@@ -32,8 +32,8 @@ import (
 //     .now (now.go: with progress), or without it only the song pressed. A start the server didn't
 //     take goes in the outbox as a play at that time.
 //   - A synced song, played from the Q2's library whether the app runs or not, is found later in Q2
-//     Pod's play log (.scrobbler.log on the card, and .scrobbler.log.sent where Q2 Pod's scrobble
-//     upload moves the lines it sent), matched to its song through the manifest
+//     Pod's play log (.scrobbler.log on the card, or .q2/data/scrobbler.log on Q2 Pod 2.0.6+, and
+//     its .sent where Q2 Pod's scrobble upload moves the lines it sent), matched to its song through the manifest
 //     (library.SongFinder), and reported as played at its time (POST /UserPlayedItems/{id}?datePlayed=).
 //
 // The outbox, .jellyfin/outbox.json, is what is still to send, written whole (aside, then renamed).
@@ -65,9 +65,12 @@ const (
 	reportMin   = time.Minute      // the first
 	logLineMax  = 4 << 10          // a longer line in Q2 Pod's log is no listen
 	playedKind  = "played"         // report.Item was played at report.At
-	scrobbles   = ".scrobbler.log" // Q2 Pod's play log, at the card's root
-	scrobbled   = ".scrobbler.log.sent"
 )
+
+// playLogs are Q2 Pod's play log and its .sent, relative to the card: at the root, and in .q2/data/,
+// where Q2 Pod 2.0.6 and later keep a new log (a card with a root log keeps that one, so both are
+// read; a listen in two of them counts once).
+var playLogs = []string{".scrobbler.log", ".scrobbler.log.sent", ".q2/data/scrobbler.log", ".q2/data/scrobbler.log.sent"}
 
 // report is one outbox entry: Kind says what to tell the server about Item: played (at At), or
 // favourite (On: the heart, fav.go); an entry of a kind this build doesn't know stays.
@@ -433,11 +436,15 @@ func (d *daemon) sendPlayed(cl *jellyfin.Client, r report) (counted bool, err er
 	return false, err
 }
 
-// noAnswer is err a request the server may have taken: no answer, or one cut short (a body lost
-// after its status).
+// noAnswer is err a request the server may have taken: no answer, one cut short (a body lost
+// after its status), or a 5xx, which a proxy can give after the server counted the play. A 4xx
+// is the server's own no (a song deleted: 404), which counted nothing (N25).
 func noAnswer(err error) bool {
 	var ae *jellyfin.APIError
-	return err != nil && (!errors.As(err, &ae) || ae.HTTP == 0 || errors.Is(err, jellyfin.ErrUnreachable))
+	if err == nil || !errors.As(err, &ae) || ae.HTTP == 0 {
+		return err != nil
+	}
+	return errors.Is(err, jellyfin.ErrUnreachable) && (ae.HTTP < 400 || ae.HTTP > 499)
 }
 
 // day is Unix seconds as the log shows them (UTC).
@@ -646,7 +653,7 @@ func listens(card string, man *library.Manifest, m playsMark, now time.Time) ([]
 		seen[h] = true
 	}
 	var rs []report
-	for _, name := range []string{scrobbles, scrobbled} {
+	for _, name := range playLogs {
 		eachLine(filepath.Join(card, name), func(line string) {
 			// artist, album, title, track, length, rating, time, MusicBrainz id
 			f := strings.Split(line, "\t")

@@ -32,15 +32,16 @@ func resolve(p string) string {
 // LyricsPath is the .lrc beside a song, where Q2 Pod's player looks for its lyrics.
 func LyricsPath(song string) string { return strings.TrimSuffix(song, filepath.Ext(song)) + ".lrc" }
 
-// Owned reports whether path is strictly inside what the app may touch under root: Jellyfin/,
-// .jellyfin/, and in _explaylist_data/ only the .m3u files recorded in m.Playlists (m may be nil).
+// Owned reports whether path is strictly inside what the app may touch under root: Jellyfin/, and
+// in _explaylist_data/ only the .m3u files recorded in m.Playlists (m may be nil). The app's own
+// folder (.jellyfin/ or .q2/apps/jellyfin/) isn't here: the app writes its files there itself.
 func Owned(root, path string, m *Manifest) bool {
 	parts := relParts(root, path)
 	if parts == nil {
 		return false
 	}
 	switch parts[0] {
-	case "Jellyfin", ".jellyfin":
+	case "Jellyfin":
 		return len(parts) > 1
 	case "_explaylist_data":
 		if len(parts) != 2 || !strings.HasSuffix(parts[1], ".m3u") {
@@ -67,7 +68,7 @@ func relParts(root, path string) []string {
 }
 
 // InSongs reports whether path, in Clean form, is strictly inside <root>/Jellyfin/: the only place
-// a sync writes songs. Owned also allows .jellyfin/, which holds the app binary and run script.
+// a sync writes songs.
 func InSongs(root, path string) bool {
 	parts := relParts(root, path)
 	return filepath.Clean(path) == path && len(parts) > 1 && parts[0] == "Jellyfin"

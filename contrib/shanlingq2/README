@@ -1,7 +1,8 @@
 Shanling Q2 tools
 =================
 
-q2-jellyfin runs from the card's .jellyfin folder as a Q2 Pod card app (q2-pod's patch/addon.c): a
+q2-jellyfin runs from the card's .jellyfin folder (or .q2/apps/jellyfin, where Q2 Pod 2.0.6+ moves
+an app that allows it; Q2_APP_DIR names it) as a Q2 Pod card app (q2-pod's patch/addon.c): a
 Jellyfin client that syncs and streams. Forked from q2-subsonic (MIT), itself built from q2-filebrowser's scripts.
 
   build.sh     static Go for the Q2 and the card files, in target/shanlingq2/.jellyfin, zipped as

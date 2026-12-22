@@ -461,6 +461,9 @@ func TestURLQueueFirstLyricsBounded(t *testing.T) {
 	if !exists(e.play) {
 		t.Error("no .play")
 	}
+	// The other songs' lyrics come after, in the background: wait for them, or they can be written
+	// into the TempDir as it is removed ("directory not empty", seen once under -race).
+	eventually(t, "the other songs' lyrics", func() bool { return lyricLines(lyricsDirOf(e)) == 2 })
 }
 
 // syncingLyrics is urlSrc whose lyrics request lets a song's sync finish meanwhile.

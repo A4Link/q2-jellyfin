@@ -240,7 +240,7 @@ func TestLastSyncedOnlySync(t *testing.T) {
 	d := newTestDaemon(t, &nav{albums: 1, songsPer: 2}, "", true)
 	sub := func() string { row, _ := find(d.do("settings"), "Sync"); return row.Subtitle }
 	m := &library.Manifest{Songs: map[string]*library.Entry{}}
-	if err := m.Save(d.card, filepath.Join(d.card, ".jellyfin", "manifest.json")); err != nil { // as a preview's save
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil { // as a preview's save
 		t.Fatal(err)
 	}
 	if got := sub(); strings.Contains(got, "Last synced") {

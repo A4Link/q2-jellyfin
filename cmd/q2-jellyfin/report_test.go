@@ -63,7 +63,7 @@ func TestReportsFromPlayLog(t *testing.T) {
 	n := &nav{}
 	d := newTestDaemon(t, n, "", true)
 	m, _ := reportSongs(d.card)
-	if err := m.Save(d.card, filepath.Join(d.dir, "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	logf, sent := filepath.Join(d.card, ".scrobbler.log"), filepath.Join(d.card, ".scrobbler.log.sent")
@@ -117,7 +117,7 @@ func TestReportsLiveNotTwice(t *testing.T) {
 	n := &nav{}
 	d := newTestDaemon(t, n, "", true)
 	m, ss := reportSongs(d.card)
-	m.Save(d.card, filepath.Join(d.dir, "manifest.json"))
+	m.Save(filepath.Join(d.dir, "manifest.json"))
 	d.sendNow(t) // the first read
 	d.streamStarted(ss[0])
 	d.bg.Wait()
@@ -335,7 +335,7 @@ func TestReportsClockUnset(t *testing.T) {
 	n := &nav{}
 	d := newTestDaemon(t, n, "", true)
 	m, ss := reportSongs(d.card)
-	m.Save(d.card, filepath.Join(d.dir, "manifest.json"))
+	m.Save(filepath.Join(d.dir, "manifest.json"))
 	now := time.Now().Unix()
 	os.WriteFile(filepath.Join(d.card, ".scrobbler.log"), []byte(logHeader+listen("Miles", "Kind", "Blue", 2, now-60)), 0o644)
 	unsetClock(t)
@@ -370,6 +370,24 @@ func TestListensLateAndTwice(t *testing.T) {
 	os.WriteFile(filepath.Join(card, ".scrobbler.log.sent"), []byte(line), 0o644)
 	rs, next := listens(card, m, playsMark{At: now.Unix() - 100}, now)
 	if len(rs) != 1 || rs[0].Item != "blue1" || next.At != now.Unix()-10 {
+		t.Fatalf("%+v, mark %d", rs, next.At-now.Unix())
+	}
+}
+
+// Q2 Pod 2.0.6+ logs a card without a root log in .q2/data/: those listens are reported too, and a
+// listen in both places (the root log and the new one's .sent) counts once.
+func TestListensNewLogPlace(t *testing.T) {
+	card := t.TempDir()
+	m, _ := reportSongs(card)
+	now := time.Now()
+	blue := listen("Miles", "Kind", "Blue", 2, now.Unix()-30)
+	data := filepath.Join(card, ".q2", "data")
+	os.MkdirAll(data, 0o755)
+	os.WriteFile(filepath.Join(data, "scrobbler.log"), []byte(logHeader+listen("Miles", "Kind", "So What", 3, now.Unix()-10)), 0o644)
+	os.WriteFile(filepath.Join(data, "scrobbler.log.sent"), []byte(blue), 0o644)
+	os.WriteFile(filepath.Join(card, ".scrobbler.log"), []byte(logHeader+blue), 0o644)
+	rs, next := listens(card, m, playsMark{At: now.Unix() - 100}, now)
+	if len(rs) != 2 || next.At != now.Unix()-10 {
 		t.Fatalf("%+v, mark %d", rs, next.At-now.Unix())
 	}
 }
@@ -457,6 +475,29 @@ func TestReportsNoAnswer(t *testing.T) {
 	d.sendNow(t)
 	if got := n.reported(); len(got) != 2 || len(d.outbox()) != 0 {
 		t.Fatalf("%q, outbox %+v", got, d.outbox())
+	}
+}
+
+// A 404 to a play (the song deleted on the server) is the server's own no: refused, not marked
+// tried, and not logged as "no answer"; a 500 still is, as a proxy's can come after the play
+// counted (N25).
+func TestReportsNotFoundIsAnAnswer(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		logged bool
+	}{{404, false}, {500, true}} {
+		n := &nav{}
+		d := newTestDaemon(t, n, "", true)
+		d.rep.box.add(report{Kind: "played", Item: "al0.0", At: 1700000000})
+		n.reportStatus.Store(int32(c.status))
+		d.sendNow(t)
+		b, _ := os.ReadFile(filepath.Join(d.dir, "log.txt"))
+		if got := strings.Contains(string(b), "no answer, may count twice"); got != c.logged {
+			t.Errorf("%d: logged %v: %s", c.status, got, b)
+		}
+		if ob := d.outbox(); c.status == 500 && (len(ob) != 1 || !ob[0].Tried) {
+			t.Errorf("500: outbox %+v", ob)
+		}
 	}
 }
 
@@ -805,7 +846,7 @@ func TestReportsOnMarksPlace(t *testing.T) {
 		n := &nav{}
 		d := newTestDaemon(t, n, "", true)
 		m, _ := reportSongs(d.card)
-		m.Save(d.card, filepath.Join(d.dir, "manifest.json"))
+		m.Save(filepath.Join(d.dir, "manifest.json"))
 		d.sendNow(t)                            // the first read
 		d.localIP = func() string { return "" } // away from Wi-Fi
 		t0 := time.Now()
@@ -848,7 +889,7 @@ func TestReportsSignOutDuringRead(t *testing.T) {
 	n := &nav{}
 	d := newTestDaemon(t, n, "", true)
 	m, _ := reportSongs(d.card)
-	m.Save(d.card, filepath.Join(d.dir, "manifest.json"))
+	m.Save(filepath.Join(d.dir, "manifest.json"))
 	now := time.Now().Unix()
 	d.notePlays(func(m *playsMark) { m.At = now - 60 }) // read a minute ago
 	c, _ := creds.Load(d.dir)

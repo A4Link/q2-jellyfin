@@ -14,6 +14,7 @@ import (
 
 	"github.com/A4Link/q2-jellyfin/internal/creds"
 	"github.com/A4Link/q2-jellyfin/internal/jellyfin"
+	"github.com/A4Link/q2-jellyfin/internal/q2spot"
 )
 
 // End-to-end checks, against the real test server, of what the session-ended and reinstall changes
@@ -139,5 +140,52 @@ func TestLiveReinstallAdopts(t *testing.T) {
 	d.do("check")
 	if r := d.preview(t); slices.ContainsFunc(titles(r), func(s string) bool { return strings.Contains(s, "earlier install") }) {
 		t.Errorf("leftovers offered: %q", titles(r))
+	}
+}
+
+// On the real server: an install Q2 Pod 2.0.6+ moves from .jellyfin/ to .q2/apps/jellyfin/ is
+// still signed in (its sealed sign-in read with the key in /mnt/data), knows the songs it synced
+// (nothing downloaded again, nothing to do) and makes no .jellyfin/ at the root (review 1222).
+func TestLiveMovedInstall(t *testing.T) {
+	d, _ := liveDaemon(t, 0)
+	d.do("syncfav")
+	waitSync(t, d, "done")
+	songs := onCard(t, d)
+	before := map[string]os.FileInfo{}
+	for _, f := range songs {
+		before[f], _ = os.Stat(filepath.Join(d.card, "Jellyfin", f))
+	}
+	d.stream.stop() // Q2 Pod stops the app before it moves the folder
+	d.runner.Cancel()
+	d.bg.Wait()
+	moved := filepath.Join(d.card, ".q2", "apps", "jellyfin")
+	os.MkdirAll(filepath.Dir(moved), 0o755)
+	if err := os.Rename(d.dir, moved); err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := t.TempDir()
+	d2 := newDaemon(moved, d.card, tmp)
+	d2.newClient, d2.free, d2.localIP = d.newClient, d.free, d.localIP
+	d2.runner.CardMounted = func() bool { return true }
+	t.Cleanup(func() { d2.stream.stop(); d2.runner.Cancel(); d2.bg.Wait() })
+	td := &tdaemon{d2, tmp}
+	if c, ok := creds.Load(moved); !ok || c.Token == "" {
+		t.Fatal("signed out after the move")
+	}
+	td.do("check")
+	if got := titles(q2spot.Reply{Rows: afterOptions(td.preview(t))}); len(got) != 1 || got[0] != "Everything is up to date" {
+		t.Fatalf("after the move: preview %q", got)
+	}
+	td.do("syncfav")
+	td.preview(t)
+	td.bg.Wait()
+	for _, f := range songs {
+		if fi, err := os.Stat(filepath.Join(d.card, "Jellyfin", f)); err != nil || !os.SameFile(before[f], fi) {
+			t.Errorf("%s downloaded again (or gone: %v)", f, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(d.card, ".jellyfin")); !os.IsNotExist(err) {
+		t.Errorf(".jellyfin at the root again: %v", err)
 	}
 }

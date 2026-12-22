@@ -144,7 +144,7 @@ func setup(t *testing.T) (*fake, *Runner, string) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	r := New(root, c, nil)
+	r := New(root, filepath.Join(root, ".jellyfin"), c, nil)
 	r.Backoff = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 	r.CardMounted = func() bool { return true }
 	return f, r, root
@@ -208,7 +208,7 @@ func TestRunDownloadsAndRenames(t *testing.T) {
 	os.MkdirAll(filepath.Dir(old), 0o755)
 	os.WriteFile(old, []byte("r"), 0o644)
 	m := &library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: old, Quality: "original", Size: 1}}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	p := plan.Plan{Add: []plan.Want{a, b}, Rename: []plan.Move{{From: old, To: moved, ID: "r"}},
@@ -461,7 +461,7 @@ func TestDeletesAfterDownloads(t *testing.T) {
 	os.MkdirAll(filepath.Dir(stale), 0o755)
 	os.WriteFile(stale, []byte("#EXTM3U\n"), 0o644)
 	m := &library.Manifest{Songs: map[string]*library.Entry{"z": z}, Playlists: map[string]string{"Gone": stale}}
-	m.Save(root, root+"/.jellyfin/manifest.json")
+	m.Save(root + "/.jellyfin/manifest.json")
 	var mu sync.Mutex
 	var ops []string
 	r.onOp = func(op, path string) {
@@ -600,7 +600,7 @@ func TestRestartResumes(t *testing.T) {
 		t.Fatal("no .part", err)
 	}
 
-	rb := New(root, ra.src, nil)
+	rb := New(root, filepath.Join(root, ".jellyfin"), ra.src, nil)
 	rb.Backoff, rb.CardMounted = ra.Backoff, ra.CardMounted
 	if err := rb.Start(p); err != nil {
 		t.Fatal(err)
@@ -654,6 +654,27 @@ func TestStartDropsUnwantedPart(t *testing.T) {
 	}
 	if _, err := os.Stat(big.Path + ".part.key"); !os.IsNotExist(err) {
 		t.Fatalf(".part.key kept: %v", err)
+	}
+}
+
+// A .tmp a cut write left in an album folder goes at the next run; one still young may be a write
+// in progress, and stays (N10).
+func TestDropPartsOldTmp(t *testing.T) {
+	_, r, root := setup(t)
+	old, young := root+"/Jellyfin/A/B/cover.jpg.tmp", root+"/Jellyfin/A/B/Song.lrc.tmp"
+	put(t, old, "x")
+	put(t, young, "y")
+	then := time.Now().Add(-2 * time.Hour)
+	os.Chtimes(old, then, then)
+	if err := r.Start(plan.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, r)
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("old .tmp kept: %v", err)
+	}
+	if _, err := os.Stat(young); err != nil {
+		t.Errorf("young .tmp: %v", err)
 	}
 }
 
@@ -718,7 +739,7 @@ func TestRecordedPlaylistRewrittenAndStaleOnlyRecorded(t *testing.T) {
 		put(t, other, "user")
 		put(t, library.PlaylistFile(root, "Keep"), "old")
 		mm := &library.Manifest{Playlists: map[string]string{"Gone": gone, "Keep": library.PlaylistFile(root, "Keep")}}
-		mm.Save(root, root+"/.jellyfin/manifest.json")
+		mm.Save(root + "/.jellyfin/manifest.json")
 	}, "Keep")
 	if b, _ := os.ReadFile(other); string(b) != "user" {
 		t.Fatal("unrecorded Other.m3u touched")
@@ -742,7 +763,7 @@ func TestOtherAppsPlaylistsUntouched(t *testing.T) {
 	root, m := syncPlaylists(t, func(root string) {
 		theirs = filepath.Join(root, "_explaylist_data", "Navidrome - Mix.m3u")
 		put(t, theirs, "#EXTM3U\n")
-		(&library.Manifest{PlaylistsStale: true}).Save(root, root+"/.jellyfin/manifest.json")
+		(&library.Manifest{PlaylistsStale: true}).Save(root + "/.jellyfin/manifest.json")
 	}, "Mix")
 	if _, err := os.Stat(theirs); err != nil {
 		t.Fatal("another app's playlist was removed:", err)
@@ -759,7 +780,7 @@ func TestPlaylistWriteFailureKeepsRecords(t *testing.T) {
 	_, r, root := setup(t)
 	bad := library.PlaylistFile(root, "B")
 	os.MkdirAll(bad, 0o755) // a directory where B.m3u must go: the write fails
-	(&library.Manifest{Playlists: map[string]string{"B": bad}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Playlists: map[string]string{"B": bad}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Playlists: map[string][]string{"A": nil, "B": nil, "C": nil}})
 	if s := wait(t, r); s.State != "error" {
 		t.Fatalf("%+v", s)
@@ -779,7 +800,7 @@ func TestPlaylistWriteFailureKeepsRecords(t *testing.T) {
 
 func TestBadRecordedPlaylistIgnored(t *testing.T) {
 	root, m := syncPlaylists(t, func(root string) {
-		(&library.Manifest{Playlists: map[string]string{"X": "/etc/passwd", "Y": root + "/Jellyfin/y.m3u"}}).Save(root, root+"/.jellyfin/manifest.json")
+		(&library.Manifest{Playlists: map[string]string{"X": "/etc/passwd", "Y": root + "/Jellyfin/y.m3u"}}).Save(root + "/.jellyfin/manifest.json")
 	}, "X")
 	if m.Playlists["X"] != library.PlaylistFile(root, "X") || len(m.Playlists) != 1 {
 		t.Fatal(m.Playlists)
@@ -830,7 +851,7 @@ func TestDottedPlaylistFileReplaced(t *testing.T) {
 	root, m := syncPlaylists(t, func(root string) {
 		old = root + "/_explaylist_data/Wait... What.m3u"
 		put(t, old, "#EXTM3U\n")
-		(&library.Manifest{Playlists: map[string]string{"Wait... What": old}}).Save(root, root+"/.jellyfin/manifest.json")
+		(&library.Manifest{Playlists: map[string]string{"Wait... What": old}}).Save(root + "/.jellyfin/manifest.json")
 	}, "Wait... What")
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Error("old file left")
@@ -898,7 +919,7 @@ func TestLongPlaylistFileMigrated(t *testing.T) {
 			put(t, f, "#EXTM3U\n")
 		}
 		(&library.Manifest{Playlists: map[string]string{cjk: oldCJK, cyr: oldCyr},
-			Imported: map[string]bool{oldCJK: true, oldCyr: true}}).Save(root, root+"/.jellyfin/manifest.json")
+			Imported: map[string]bool{oldCJK: true, oldCyr: true}}).Save(root + "/.jellyfin/manifest.json")
 	}, cjk, cyr)
 	for _, f := range []string{oldCJK, oldCyr} {
 		if _, err := os.Stat(f); !os.IsNotExist(err) {
@@ -927,7 +948,7 @@ func TestLongPlaylistMigratedBesideUserFile(t *testing.T) {
 		old, user = root+"/_explaylist_data/"+long+".m3u", library.PlaylistFile(root, long)
 		put(t, old, "#EXTM3U\n")
 		put(t, user, "mine")
-		(&library.Manifest{Playlists: map[string]string{long: old}, Imported: map[string]bool{old: true}}).Save(root, root+"/.jellyfin/manifest.json")
+		(&library.Manifest{Playlists: map[string]string{long: old}, Imported: map[string]bool{old: true}}).Save(root + "/.jellyfin/manifest.json")
 	}, long)
 	if f := m.Playlists[long]; f != library.PlaylistFileN(root, long, 1) || m.Imported[f] {
 		t.Fatal(f, m.Imported)
@@ -947,7 +968,7 @@ func TestStalePlaylistRemoveFailureLogged(t *testing.T) {
 	r.log = applog.Open(root+"/log.txt", 1<<20)
 	long := root + "/_explaylist_data/" + strings.Repeat("曲", 30) + ".m3u"
 	put(t, long+"/x", "") // a folder with something in it: os.Remove fails
-	(&library.Manifest{Playlists: map[string]string{"L": long}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Playlists: map[string]string{"L": long}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Playlists: map[string][]string{}})
 	wait(t, r)
 	if b, _ := os.ReadFile(root + "/log.txt"); !strings.Contains(string(b), long) {
@@ -988,7 +1009,7 @@ func TestCaseInsensitiveCard(t *testing.T) {
 		return
 	}
 	_, r0, _ := setup(t)
-	r := New(root, r0.src, nil)
+	r := New(root, filepath.Join(root, ".jellyfin"), r0.src, nil)
 	r.Backoff, r.CardMounted = r0.Backoff, r0.CardMounted
 	mk := func(id, artist, q string) jellyfin.Song {
 		return jellyfin.Song{ID: id, Title: "T" + id, Album: "Alb", AlbumArtist: artist, Year: 2000, Track: 1, Suffix: "flac", Size: int64(len(data(id)))}
@@ -1002,7 +1023,7 @@ func TestCaseInsensitiveCard(t *testing.T) {
 		put(t, p, "old-"+id)
 		m.Songs[id] = &library.Entry{ID: id, Path: p, Quality: quality[id], Size: 5, Items: []string{"song:" + id}, Meta: library.MetaKey(s, quality[id])}
 	}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	a, b, d := mk("a", "ABBA", ""), mk("b", "BEE", ""), mk("d", "CEE", "")
@@ -1035,7 +1056,7 @@ func TestRenameRecoversAfterCrash(t *testing.T) {
 	_, r, root := setup(t)
 	from, to := root+"/Jellyfin/A/x/01 - r.flac", root+"/Jellyfin/A/y/01 - r.flac"
 	put(t, to, "r") // moved already; the manifest still says from
-	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original", Size: 1}}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original", Size: 1}}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Rename: []plan.Move{{From: from, To: to, ID: "r"}}})
 	if s := wait(t, r); s.State != "done" || s.Failed != 0 {
 		t.Fatalf("%+v", s)
@@ -1056,7 +1077,7 @@ func TestRenameCutAfterTargetsSaved(t *testing.T) {
 	(&library.Manifest{Songs: map[string]*library.Entry{
 		"m": {ID: "m", Path: from("m"), Moving: to("m"), Quality: "original", Size: 1},
 		"n": {ID: "n", Path: from("n"), Moving: to("n"), Quality: "original", Size: 1},
-	}}).Save(root, root+"/.jellyfin/manifest.json")
+	}}).Save(root + "/.jellyfin/manifest.json")
 	if err := r.DropMissing(manifest(t, root)); err != nil {
 		t.Fatal(err)
 	}
@@ -1106,7 +1127,7 @@ func TestDropMissingForgetsGoneStale(t *testing.T) {
 			Meta: library.MetaKey(old.Song, "original")}
 		ws = append(ws, w)
 	}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	f.status["bb"], f.status["ccc"] = 502, 502
@@ -1132,7 +1153,7 @@ func TestRemoveAfterCutRename(t *testing.T) {
 	_, r, root := setup(t)
 	from, to := root+"/Jellyfin/A/x/01 - r.flac", root+"/Jellyfin/A/y/01 - r.flac"
 	put(t, to, "r")
-	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Moving: to, Quality: "original", Size: 1}}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Moving: to, Quality: "original", Size: 1}}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Remove: []*library.Entry{{ID: "r", Path: from}}})
 	if s := wait(t, r); s.State != "done" || s.Removed != 1 {
 		t.Fatalf("%+v", s)
@@ -1152,7 +1173,7 @@ func TestPlaylistNamesWhereTheSongIs(t *testing.T) {
 	from, to := root+"/Jellyfin/A/x/01 - r.flac", root+"/Jellyfin/A/y/01 - r.flac"
 	put(t, from, "r")
 	put(t, root+"/Jellyfin/A/y", "a file where the folder must go: the rename fails")
-	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original", Size: 1}}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original", Size: 1}}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Rename: []plan.Move{{From: from, To: to, ID: "r"}}, Playlists: map[string][]string{"Mix": {to}}})
 	if s := wait(t, r); s.State != "done" || s.Failed != 1 {
 		t.Fatalf("%+v", s)
@@ -1172,7 +1193,7 @@ func TestRemovesWaitForSongsThatDidntCome(t *testing.T) {
 	put(t, z.Path, "z")
 	stale := library.PlaylistFile(root, "Gone")
 	put(t, stale, "#EXTM3U\n")
-	(&library.Manifest{Songs: map[string]*library.Entry{"z": z}, Playlists: map[string]string{"Gone": stale}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{"z": z}, Playlists: map[string]string{"Gone": stale}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Add: []plan.Want{a, b}, Remove: []*library.Entry{z}, Playlists: map[string][]string{}})
 	if s := wait(t, r); s.State != "done" || s.Failed != 2 || s.Held != 1 {
 		t.Fatalf("%+v", s)
@@ -1217,7 +1238,7 @@ func TestRemovalsHeldOnlyBySharedFailures(t *testing.T) {
 			put(t, z.Path, "z")
 			stale := library.PlaylistFile(root, "Gone")
 			put(t, stale, "#EXTM3U\n")
-			(&library.Manifest{Songs: map[string]*library.Entry{"z": z}, Playlists: map[string]string{"Gone": stale}}).Save(root, root+"/.jellyfin/manifest.json")
+			(&library.Manifest{Songs: map[string]*library.Entry{"z": z}, Playlists: map[string]string{"Gone": stale}}).Save(root + "/.jellyfin/manifest.json")
 			var ws []plan.Want
 			for _, id := range c.ids {
 				ws = append(ws, want(root, id, "original"))
@@ -1261,7 +1282,7 @@ func TestOfflinePauses(t *testing.T) {
 	}
 	srv.Close()
 	root := t.TempDir()
-	r := New(root, c, nil)
+	r := New(root, filepath.Join(root, ".jellyfin"), c, nil)
 	r.Backoff, r.CardMounted = []time.Duration{time.Millisecond, time.Millisecond}, func() bool { return true }
 	var tries atomic.Int32
 	r.onOp = func(op, _ string) {
@@ -1347,7 +1368,7 @@ func TestInterruptedRemovalsRecorded(t *testing.T) {
 		put(t, e.Path, id)
 		m.Songs[id], rm = e, append(rm, e)
 	}
-	m.Save(root, root+"/.jellyfin/manifest.json")
+	m.Save(root + "/.jellyfin/manifest.json")
 	r.onOp = func(op, path string) {
 		if op == "remove" {
 			saved, _ := library.LoadManifest(root + "/.jellyfin/manifest.json")
@@ -1381,7 +1402,7 @@ func removalSongs(t *testing.T, root string) []*library.Entry {
 		put(t, library.LyricsPath(e.Path), id)
 		m.Songs[id], rm = e, append(rm, e)
 	}
-	m.Save(root, root+"/.jellyfin/manifest.json")
+	m.Save(root + "/.jellyfin/manifest.json")
 	return rm
 }
 
@@ -1518,7 +1539,7 @@ func TestManifestSaveScalesWithLibrary(t *testing.T) {
 			id := fmt.Sprint("old", i)
 			m.Songs[id] = &library.Entry{ID: id, Path: root + "/Jellyfin/O/o/" + id + ".flac", Quality: "original"}
 		}
-		m.Save(root, root+"/.jellyfin/manifest.json")
+		m.Save(root + "/.jellyfin/manifest.json")
 		if minutes { // a minute passes at each look at the clock
 			var n atomic.Int64
 			r.Now = func() time.Time { return time.Unix(n.Add(60), 0) }
@@ -1571,7 +1592,7 @@ func TestReplaceNewFormatSavedInBatches(t *testing.T) {
 		olds[id] = old.Path
 		ws = append(ws, w)
 	}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	saves := 0
@@ -1625,7 +1646,7 @@ func TestSpaceLowSavesReplacedFiles(t *testing.T) {
 	put(t, old.Path, "old rip")
 	m := &library.Manifest{Songs: map[string]*library.Entry{"a": {ID: "a", Path: old.Path, Quality: "original",
 		Size: 7, Items: old.Items, Meta: library.MetaKey(old.Song, "original")}}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
@@ -1656,7 +1677,7 @@ func TestShrinkingReplacesMakeRoom(t *testing.T) {
 			Meta: library.MetaKey(old.Song, "original")}
 		ws = append(ws, want(root, id, "opus-128"))
 	}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	const reserve = 1 << 20
@@ -1688,7 +1709,7 @@ func TestReplacedFileGoesAfterSave(t *testing.T) {
 			put(t, old.Path, "old rip")
 			m := &library.Manifest{Songs: map[string]*library.Entry{"a": {ID: "a", Path: old.Path, Quality: "original",
 				Size: 7, Items: old.Items, Meta: library.MetaKey(old.Song, "original")}}}
-			if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+			if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 				t.Fatal(err)
 			}
 			var away atomic.Bool
@@ -1772,7 +1793,7 @@ func TestRenamesSavedInBatches(t *testing.T) {
 		m.Songs[id] = &library.Entry{ID: id, Path: from, Quality: "original", Size: int64(len(id))}
 		mvs = append(mvs, plan.Move{From: from, To: to, ID: id})
 	}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	saves := 0
@@ -1824,7 +1845,7 @@ func TestReRipDownloaded(t *testing.T) {
 	put(t, w.Path, "old rip")
 	m := &library.Manifest{Songs: map[string]*library.Entry{"a": {ID: "a", Path: w.Path, Quality: "original", Size: 7,
 		Items: w.Items, Meta: library.MetaKey(w.Song, "original"), SrcSize: 4000}}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	r.Start(plan.Plan{Replace: []plan.Want{w}})
@@ -1953,7 +1974,7 @@ func TestCoverStreamed(t *testing.T) {
 			root := t.TempDir()
 			var read int64
 			body := func() (io.Reader, int64) { return &counted{io.LimitReader(zeros{}, maxCover+1), &read}, n }
-			r := New(root, crafted{body}, nil)
+			r := New(root, filepath.Join(root, ".jellyfin"), crafted{body}, nil)
 			w := want(root, "a", "original")
 			w.Song.CoverArt = "c"
 			os.MkdirAll(filepath.Dir(w.Path), 0o755)
@@ -1991,7 +2012,7 @@ func TestRefreshRecords(t *testing.T) {
 	from, to := library.SongPath(root, s, "original", false), library.SongPath(root, moved, "original", false)
 	put(t, from, "a")
 	(&library.Manifest{Songs: map[string]*library.Entry{"a": {ID: "a", Path: from, Quality: "original", Size: 1,
-		Items: []string{"playlist:p1"}, Meta: library.MetaKey(s, "original")}}}).Save(root, root+"/.jellyfin/manifest.json")
+		Items: []string{"playlist:p1"}, Meta: library.MetaKey(s, "original")}}}).Save(root + "/.jellyfin/manifest.json")
 	if err := r.Refresh(plan.Plan{Keep: []plan.Want{{Song: s, Quality: "original", Path: from, Items: []string{"album:al"}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -2032,7 +2053,7 @@ func (f *refusing) Get(context.Context, string, int64) (*http.Response, error) {
 // reason, instead of failing every song one by one (R39).
 func TestRefusedStopsAtOnce(t *testing.T) {
 	src, root := &refusing{}, t.TempDir()
-	r := New(root, src, nil)
+	r := New(root, filepath.Join(root, ".jellyfin"), src, nil)
 	r.Backoff, r.CardMounted = []time.Duration{time.Millisecond, time.Millisecond}, func() bool { return true }
 	r.Start(plan.Plan{Add: []plan.Want{want(root, "a", "original"), want(root, "bb", "original"), want(root, "ccc", "original")}})
 	s := wait(t, r)
@@ -2051,7 +2072,7 @@ func TestRenameCarriesCover(t *testing.T) {
 	from, to := root+"/Jellyfin/Art/1999 - Alb/01 - r.flac", root+"/Jellyfin/Art/2000 - Alb/01 - r.flac"
 	put(t, from, "r")
 	put(t, filepath.Dir(from)+"/cover.jpg", "jpeg")
-	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original", Size: 1}}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original", Size: 1}}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Rename: []plan.Move{{From: from, To: to, ID: "r"}}})
 	if s := wait(t, r); s.State != "done" || s.Failed != 0 {
 		t.Fatalf("%+v", s)
@@ -2074,7 +2095,7 @@ func TestRenameSkipsOversizeCover(t *testing.T) {
 	if err := os.Truncate(filepath.Dir(from)+"/cover.jpg", maxCover+1); err != nil {
 		t.Fatal(err)
 	}
-	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original", Size: 1}}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{"r": {ID: "r", Path: from, Quality: "original", Size: 1}}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Rename: []plan.Move{{From: from, To: to, ID: "r"}}})
 	if s := wait(t, r); s.State != "done" || s.Failed != 0 {
 		t.Fatalf("%+v", s)
@@ -2092,7 +2113,7 @@ func TestRemovePrunesLeftoverTmp(t *testing.T) {
 	for _, f := range []string{z.Path, dir + "/cover.jpg", dir + "/cover.jpg.tmp"} {
 		put(t, f, "x")
 	}
-	(&library.Manifest{Songs: map[string]*library.Entry{"z": z}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{"z": z}}).Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Remove: []*library.Entry{z}, Playlists: map[string][]string{}})
 	if s := wait(t, r); s.State != "done" {
 		t.Fatalf("%+v", s)
@@ -2113,7 +2134,7 @@ func TestImported(t *testing.T) {
 		put(t, f, "#EXTM3U\n")
 	}
 	(&library.Manifest{Playlists: map[string]string{"Mix": mix, "Rock": rock, "Fav": fav}, Imported: map[string]bool{},
-		PlaylistSums: map[string]string{"Fav": "x"}}).Save(root, root+"/.jellyfin/manifest.json")
+		PlaylistSums: map[string]string{"Fav": "x"}}).Save(root + "/.jellyfin/manifest.json")
 	again, clash, err := r.Imported([2][]string{nil, {mix, rock, fav}}, []string{rock, fav})
 	rockS := root + "/_explaylist_data/Rock (Jellyfin).m3u"
 	if err != nil || !reflect.DeepEqual(again, []string{rockS}) || !reflect.DeepEqual(clash, []string{fav}) {
@@ -2308,7 +2329,7 @@ func TestBodyBounds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			r := New(root, crafted{body}, nil)
+			r := New(root, filepath.Join(root, ".jellyfin"), crafted{body}, nil)
 			r.Backoff, r.CardMounted = []time.Duration{time.Millisecond}, func() bool { return true }
 			w := want(root, "a", "original")
 			w.Bytes = 1000
@@ -2363,7 +2384,7 @@ func TestOggTranscodeEnds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			r := New(root, crafted{func() (io.Reader, int64) { return bytes.NewReader(c.b), c.n }}, nil)
+			r := New(root, filepath.Join(root, ".jellyfin"), crafted{func() (io.Reader, int64) { return bytes.NewReader(c.b), c.n }}, nil)
 			r.Backoff, r.CardMounted = []time.Duration{time.Millisecond}, func() bool { return true }
 			w := want(root, "a", c.q)
 			w.Bytes = cmp.Or(c.size, int64(len(c.b)))
@@ -2423,7 +2444,7 @@ func TestStopTimeAndCounts(t *testing.T) {
 		put(t, e.Path, id)
 		m.Songs[id] = e
 	}
-	m.Save(root, root+"/.jellyfin/manifest.json")
+	m.Save(root + "/.jellyfin/manifest.json")
 	r.Start(plan.Plan{Remove: []*library.Entry{m.Songs["x"]},
 		Rename: []plan.Move{{ID: "y", From: m.Songs["y"].Path, To: root + "/Jellyfin/Z/z/y2.flac"}}})
 	if s := wait(t, r); s.Removed != 1 || s.Renamed != 1 {
@@ -2447,7 +2468,7 @@ func TestReplaceNewFormatKeepsLyrics(t *testing.T) {
 	put(t, library.LyricsPath(old.Path), "[00:01.00]old")
 	m := &library.Manifest{Songs: map[string]*library.Entry{"a": {ID: "a", Path: old.Path, Quality: "original", Size: 7,
 		Items: old.Items, Meta: library.MetaKey(old.Song, "original")}}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	r.Start(plan.Plan{Replace: []plan.Want{w}})
@@ -2472,7 +2493,7 @@ func TestReplaceKeepsSharedFile(t *testing.T) {
 		"a": {ID: "a", Path: old.Path, Quality: "original", Size: 7, Items: old.Items, Meta: library.MetaKey(old.Song, "original")},
 		"b": {ID: "b", Path: old.Path, Quality: "original", Size: 7, Items: old.Items},
 	}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	r.Start(plan.Plan{Replace: []plan.Want{w}})
@@ -2496,7 +2517,7 @@ func TestRemovalKeepsSharedFile(t *testing.T) {
 	put(t, library.LyricsPath(f), "a")
 	b := &library.Entry{ID: "b", Path: f, Quality: "original"}
 	m := &library.Manifest{Songs: map[string]*library.Entry{"a": {ID: "a", Path: f, Quality: "original"}, "b": b}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	r.Start(plan.Plan{Remove: []*library.Entry{b}, Playlists: map[string][]string{}})
@@ -2525,7 +2546,7 @@ func TestEarlyRemovalThenReplaceDropsSharedFile(t *testing.T) {
 		"a": {ID: "a", Path: old.Path, Quality: "original", Size: 7, Items: old.Items, Meta: library.MetaKey(old.Song, "original")},
 		"b": b,
 	}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
@@ -2568,7 +2589,7 @@ func spaceLowHeld(t *testing.T, status map[string]int, retry bool) {
 	put(t, gone.Path, "old")
 	ge := &library.Entry{ID: "g", Path: gone.Path, Quality: "original", Size: 3, Items: gone.Items}
 	m := &library.Manifest{Songs: map[string]*library.Entry{"g": ge}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
@@ -2598,7 +2619,7 @@ func TestSpaceLowKeepsPlaylistTakenOut(t *testing.T) {
 	a, b := want(root, "a", "original"), want(root, "bb", "original")
 	stale := library.PlaylistFile(root, "Gone")
 	put(t, stale, "#EXTM3U\n")
-	(&library.Manifest{Songs: map[string]*library.Entry{}, Playlists: map[string]string{"Gone": stale}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Songs: map[string]*library.Entry{}, Playlists: map[string]string{"Gone": stale}}).Save(root + "/.jellyfin/manifest.json")
 	var calls atomic.Int32
 	r.Free = func() int64 { // room for a, then none
 		if calls.Add(1) == 1 {
@@ -2687,7 +2708,7 @@ func TestResumeChecksContentRange(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			src := &ranged{resume: resume}
-			r := New(root, src, nil)
+			r := New(root, filepath.Join(root, ".jellyfin"), src, nil)
 			r.Backoff, r.CardMounted = []time.Duration{time.Millisecond, time.Millisecond}, func() bool { return true }
 			w := want(root, "a", "original")
 			w.Song.CoverArt = ""
@@ -2717,7 +2738,7 @@ func TestUnknownSizeNotResumed(t *testing.T) {
 	src := &ranged{resume: func(from int64) ([]byte, string) {
 		return v2[from:], fmt.Sprintf("bytes %d-%d/%d", from, len(v2)-1, len(v2))
 	}}
-	r := New(root, src, nil)
+	r := New(root, filepath.Join(root, ".jellyfin"), src, nil)
 	r.Backoff, r.CardMounted = []time.Duration{time.Millisecond, time.Millisecond}, func() bool { return true }
 	w := want(root, "a", "original")
 	w.Song.CoverArt = ""
@@ -2742,7 +2763,7 @@ func TestUnknownSizeNotResumed(t *testing.T) {
 // Range).
 func TestUnknownSizePartMakesRoom(t *testing.T) {
 	root := t.TempDir()
-	r := New(root, crafted{func() (io.Reader, int64) { return bytes.NewReader(data("a")), int64(len(data("a"))) }}, nil)
+	r := New(root, filepath.Join(root, ".jellyfin"), crafted{func() (io.Reader, int64) { return bytes.NewReader(data("a")), int64(len(data("a"))) }}, nil)
 	r.Backoff, r.CardMounted = []time.Duration{time.Millisecond}, func() bool { return true }
 	const reserve = 256 << 20
 	room := int64(len(data("a"))) + 1000 // the song fits once the .part goes
@@ -2808,7 +2829,7 @@ func TestUnknownSizeKeepsReserve(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			var gets atomic.Int32
-			r := New(root, crafted{func() (io.Reader, int64) { gets.Add(1); return io.LimitReader(zeros{}, 5<<20), cl }}, nil)
+			r := New(root, filepath.Join(root, ".jellyfin"), crafted{func() (io.Reader, int64) { gets.Add(1); return io.LimitReader(zeros{}, 5<<20), cl }}, nil)
 			r.Backoff, r.CardMounted = []time.Duration{time.Millisecond, time.Millisecond}, func() bool { return true }
 			const reserve = 256 << 20
 			used := func() int64 {
@@ -2846,13 +2867,13 @@ func TestUnknownSizeKeepsReserve(t *testing.T) {
 // each) to a card 1 MiB above Space to Keep Free.
 func TestUnknownSizeNoRoomRemoves(t *testing.T) {
 	root := t.TempDir()
-	r := New(root, crafted{func() (io.Reader, int64) { return io.LimitReader(zeros{}, 2<<20), -1 }}, nil)
+	r := New(root, filepath.Join(root, ".jellyfin"), crafted{func() (io.Reader, int64) { return io.LimitReader(zeros{}, 2<<20), -1 }}, nil)
 	r.Backoff, r.CardMounted = []time.Duration{time.Millisecond}, func() bool { return true }
 	old := filepath.Join(root, "Jellyfin", "Old", "Alb", "01 - g.flac")
 	put(t, old, string(make([]byte, 5<<20)))
 	g := &library.Entry{ID: "g", Path: old, Quality: "original", Size: 5 << 20}
 	m := &library.Manifest{Songs: map[string]*library.Entry{"g": g}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	const reserve = 256 << 20
@@ -2893,7 +2914,7 @@ func TestDropMissingForgetsGonePlaylist(t *testing.T) {
 	m := &library.Manifest{Songs: map[string]*library.Entry{},
 		Playlists:    map[string]string{"Mix": mix, "Other": other},
 		PlaylistSums: map[string]string{"Mix": "1", "Other": "2"}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.DropMissing(manifest(t, root)); err != nil {
@@ -2912,7 +2933,7 @@ func TestRunRecordsSynced(t *testing.T) {
 	a, x := want(root, "a", "original"), want(root, "x", "original")
 	x.Items = []string{"album:ax"}
 	items := []string{"album:al", "album:ax", "playlist:empty"}
-	(&library.Manifest{Synced: []string{"album:al", "playlist:old"}}).Save(root, root+"/.jellyfin/manifest.json")
+	(&library.Manifest{Synced: []string{"album:al", "playlist:old"}}).Save(root + "/.jellyfin/manifest.json")
 	f.block["x"] = make(chan struct{})
 	r.Start(plan.Plan{Add: []plan.Want{a, x}, Items: items})
 	for r.Snapshot().Done == 0 {
@@ -2956,7 +2977,7 @@ func TestStopLeavesItemOfKeptSongOut(t *testing.T) {
 	put(t, k.Path, string(data("k")))
 	a.Items, k.Items, x.Items = []string{"album:ax"}, []string{"album:al", "playlist:p"}, []string{"album:ax"}
 	(&library.Manifest{Songs: map[string]*library.Entry{"k": {ID: "k", Path: k.Path, Quality: "original",
-		Size: k.Bytes, Items: []string{"album:al"}}}}).Save(root, root+"/.jellyfin/manifest.json")
+		Size: k.Bytes, Items: []string{"album:al"}}}}).Save(root + "/.jellyfin/manifest.json")
 	f.block["x"] = make(chan struct{})
 	items := []string{"album:al", "album:ax", "playlist:p"}
 	r.Start(plan.Plan{Add: []plan.Want{a, x}, Keep: []plan.Want{k}, Items: items})
@@ -2990,7 +3011,7 @@ func TestFailedRenameLeavesItemOut(t *testing.T) {
 	(&library.Manifest{Songs: map[string]*library.Entry{
 		"r": {ID: "r", Path: from, Quality: "original", Size: w.Bytes, Items: []string{"album:al"}},
 		"k": {ID: "k", Path: k.Path, Quality: "original", Size: k.Bytes, Items: k.Items, Meta: "old tags"},
-	}}).Save(root, root+"/.jellyfin/manifest.json")
+	}}).Save(root + "/.jellyfin/manifest.json")
 	w.Items = []string{"album:al", "playlist:p"}
 	r.Start(plan.Plan{Rename: []plan.Move{{From: from, To: w.Path, ID: "r"}}, Keep: []plan.Want{w, k},
 		Items: []string{"album:al", "album:k", "playlist:p"}})
@@ -3089,7 +3110,7 @@ func TestRemoveLeftovers(t *testing.T) {
 		put(t, f, "x")
 	}
 	m := &library.Manifest{Songs: map[string]*library.Entry{"k": {ID: "k", Path: kept}}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	p := &plan.Plan{Add: []plan.Want{{Path: planned}}}
@@ -3145,7 +3166,7 @@ func TestRemoveLeftoversKeepsSharedLyrics(t *testing.T) {
 		put(t, f, "x")
 	}
 	m := &library.Manifest{Songs: map[string]*library.Entry{"k": {ID: "k", Path: kept}}}
-	if err := m.Save(root, root+"/.jellyfin/manifest.json"); err != nil {
+	if err := m.Save(root + "/.jellyfin/manifest.json"); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := r.RemoveLeftovers(&plan.Plan{Add: []plan.Want{{Path: planned}}}); n != 3 || err != nil {

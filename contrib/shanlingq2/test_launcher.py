@@ -25,10 +25,11 @@ def wait(ok, what, secs=10):
         time.sleep(0.02)
 
 
-def rig(tmp, body):
+def rig(tmp, body, folder=None):
     """The card's folder with the fake app and the launcher, /tmp's stand-in, and an environment
-    whose sleep only records its argument, but for the stop's 2 s grace, which it sleeps."""
-    card, t, bin_ = tmp/'card'/f'.{app}', tmp/'t', tmp/'bin'
+    whose sleep only records its argument, but for the stop's 2 s grace, which it sleeps. The folder
+    is the root's .<app>/ unless given (Q2 Pod 2.0.6+ moves it to .q2/apps/<app>/)."""
+    card, t, bin_ = folder or tmp/'card'/f'.{app}', tmp/'t', tmp/'bin'
     for d in (card, t, bin_):
         d.mkdir(parents=True)
     exe = card/f'q2-{app}'
@@ -37,7 +38,9 @@ def rig(tmp, body):
     (card/'run').write_text(source.replace(f'/tmp/q2-{app}', f'{t}/q2-{app}').replace('cd /tmp\n', f'cd {t}\n'))
     (bin_/'sleep').write_text('#!/bin/sh\n[ "$1" = 2 ] && exec /bin/sleep 2\necho "$1" >> "$Q2_TEST/sleeps"\n')
     (bin_/'sleep').chmod(0o755)
-    return card, t, dict(os.environ, Q2_TEST=str(tmp), Q2_T=str(t), PATH=f'{bin_}:/usr/bin:/bin')
+    env = dict(os.environ, Q2_TEST=str(tmp), Q2_T=str(t), PATH=f'{bin_}:/usr/bin:/bin')
+    env.pop('Q2_APP_DIR', None)
+    return card, t, env
 
 
 def lines(path):
@@ -122,4 +125,18 @@ with tempfile.TemporaryDirectory(prefix='q2-launcher-') as d:  # a failed copy t
     subprocess.run(['/bin/sh', str(card/'run')], env=env, check=True, timeout=10)
     wait(lambda: not list(t.iterdir()), 'the failed copy to tidy')
     assert not lines(tmp/'starts'), lines(tmp/'starts')
-print(f'Launcher (q2-{app}): restarts with backoff, keeps a crash for the next start, exit 0, one at a time, TERM passed and KILL after 2 s, copies in the background.')
+for given in (False, True):  # moved to .q2/apps/: found from $0, or from Q2_APP_DIR when Q2 Pod sets it
+    with tempfile.TemporaryDirectory(prefix='q2-launcher-') as d:
+        tmp = pathlib.Path(d)
+        card, t, env = rig(tmp, 'echo "$@" >> "$Q2_TEST/args"\n', tmp/'card'/'.q2'/'apps'/app)
+        run = card/'run'
+        if given:  # started from elsewhere: only Q2_APP_DIR names the folder
+            other = tmp/'other'
+            other.mkdir()
+            run = other/'run'
+            run.write_text((card/'run').read_text())
+            env['Q2_APP_DIR'] = str(card)
+        subprocess.run(['/bin/sh', str(run)], env=env, check=True, timeout=10)
+        wait(lambda: lines(tmp/'args') and not list(t.iterdir()), 'the app')
+        assert lines(tmp/'args') == [f'-dir {card}'], lines(tmp/'args')
+print(f'Launcher (q2-{app}): restarts with backoff, keeps a crash for the next start, exit 0, one at a time, TERM passed and KILL after 2 s, copies in the background, runs from .q2/apps/ too.')

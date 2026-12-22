@@ -174,7 +174,7 @@ func TestSessionEndedKeepsLoggedPlays(t *testing.T) {
 	n := &nav{}
 	d := newTestDaemon(t, n, "", true)
 	m, _ := reportSongs(d.card)
-	if err := m.Save(d.card, filepath.Join(d.dir, "manifest.json")); err != nil {
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
 		t.Fatal(err)
 	}
 	d.sendNow(t) // the first read: the place in the log
