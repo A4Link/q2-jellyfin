@@ -4,6 +4,12 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+### Highlights
+
+- **Ready for Q2 Pod 2.0.6's new app folder:** Q2 Pod 2.0.6 and later move Jellyfin to `.q2/apps/jellyfin/` when you update it from the App Store, and it stays signed in there, with its settings, Sync choices and records of what it synced.
+- **Plays of synced songs reach Jellyfin on Q2 Pod 2.0.6 and later,** which can keep the play log in `.q2/data/` instead of at the card's root.
+- **A hostile or broken server can no longer run the app out of memory** with one small list page.
+
 ### Security
 
 - **A hostile or broken server can no longer run the app out of memory with one small list page.** A page of 50,000 empty items, only 146 KB, took about 46 MB to read, close to the app's 48 MB limit, so the app could be stopped and restarted. Lists now come from the server at most 500 items a request (the list of playlists and an album's songs too, which came whole), and an answer holding more than asked is read only as far as asked, the rest skipped unread; a server that sends a whole playlist at once still works, a page at a time. What you see doesn't change: every list still comes whole.
