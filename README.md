@@ -6,6 +6,7 @@ A [Jellyfin](https://jellyfin.org) client for the **Shanling Q2** running [Q2 Po
 <p align="center">
 <img src="docs/screenshots/2%20newly%20added.png" width="150"><img src="docs/screenshots/3%20albums.png" width="150"><img src="docs/screenshots/4%20artists.png" width="150"><img src="docs/screenshots/5%20playlists.png" width="150"><img src="docs/screenshots/6%20settings.png" width="150">
 </p>
+
 ## Features
 
 - **Browse:** Newly Added, Albums, Artists, Playlists and Favourites from your Jellyfin server, with covers, search and sorting by the server (Random shuffles the server's list on the Q2).
@@ -20,6 +21,7 @@ A [Jellyfin](https://jellyfin.org) client for the **Shanling Q2** running [Q2 Po
 <p align="center">
 <img src="docs/screenshots/1%20login.png" width="150"><img src="docs/screenshots/7%20search.png" width="150"><img src="docs/screenshots/8%20search%202.png" width="150"><img src="docs/screenshots/10%20sync.png" width="150"><img src="docs/screenshots/11%20settings-quality.png" width="150">
 </p>
+
 ## Install
 
 **Over Wi-Fi:** once listed in Q2 Pod's App Store (`sources.list`), open **System settings → App Store** and press **Jellyfin**.
