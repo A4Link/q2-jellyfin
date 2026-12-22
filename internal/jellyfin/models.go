@@ -1,7 +1,9 @@
 package jellyfin
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"path"
 	"strings"
 )
@@ -89,6 +91,39 @@ type itemPage struct {
 	Items            []wireItem `json:"Items"`
 	TotalRecordCount int        `json:"TotalRecordCount"`
 	StartIndex       *int       `json:"StartIndex"` // where the page starts, as the server says; nil when it doesn't
+	// keep, when above 0, is the most Items decoded: the rest are never decoded. A page
+	// of 50,000 empty items ({}), 146 KB, decodes to about 46 MB of the app's 48 MB (A2-P1-7); a
+	// server that ignores limit sends more than asked, and the pagers use only what they asked for.
+	keep int
+}
+
+// UnmarshalJSON decodes as encoding/json does (keys in any case, others skipped unbuilt), but only
+// the first keep Items (all with keep 0); the rest stay raw bytes of the answer, never decoded.
+func (r *itemPage) UnmarshalJSON(b []byte) error {
+	if string(bytes.TrimSpace(b)) == "null" {
+		return nil
+	}
+	var raw struct {
+		Items            []json.RawMessage
+		TotalRecordCount int
+		StartIndex       *int
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	if r.keep > 0 && len(raw.Items) > r.keep {
+		raw.Items = raw.Items[:r.keep]
+	}
+	r.Items = nil
+	for _, m := range raw.Items {
+		var w wireItem
+		if err := json.Unmarshal(m, &w); err != nil {
+			return err
+		}
+		r.Items = append(r.Items, w)
+	}
+	r.TotalRecordCount, r.StartIndex = raw.TotalRecordCount, raw.StartIndex
+	return nil
 }
 
 // startsAt reports whether the page starts where it was asked to. Jellyfin echoes startIndex; a

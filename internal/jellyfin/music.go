@@ -48,7 +48,7 @@ func (c *Client) music(ctx context.Context) (*musicScope, error) {
 	if c.scope.s != nil {
 		return c.scope.s, nil
 	}
-	var views itemPage
+	views := itemPage{keep: listPage} // no account has 500 libraries; more would be built whole (review 1222 P2-1)
 	if err := c.call(ctx, "GET", "/UserViews", url.Values{"userId": {c.c.UserID}}, nil, &views); err != nil {
 		return nil, err
 	}
@@ -151,7 +151,7 @@ func (c *Client) eachMusic(ctx context.Context, p string, q url.Values, f func(w
 			lq.Set("fields", itemFields)
 			lq.Set("enableImageTypes", "Primary")
 		}
-		var r itemPage
+		r := itemPage{keep: asked(lq)} // a server that ignores limit sends more than asked
 		if err := c.call(ctx, "GET", p, lq, nil, &r); err != nil {
 			return err
 		}

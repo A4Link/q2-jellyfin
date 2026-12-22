@@ -172,13 +172,12 @@ func TestOwnedOutsideRoot(t *testing.T) {
 
 func TestOwnedAllows(t *testing.T) {
 	root := t.TempDir()
-	for _, p := range []string{root + "/Jellyfin/A/B/1.mp3", root + "/.jellyfin/log.txt"} {
-		if !Owned(root, p, nil) {
-			t.Fatal(p)
-		}
+	if p := root + "/Jellyfin/A/B/1.mp3"; !Owned(root, p, nil) {
+		t.Fatal(p)
 	}
-	// Other apps' files are never this app's, whatever their name.
-	for _, p := range []string{root + "/_explaylist_data/Navidrome - X.m3u", root + "/Subsonic/A/1.mp3", root + "/Navidrome/A/1.mp3"} {
+	// Other apps' files are never this app's, whatever their name; nor are the app's own folders,
+	// which only the app's own code writes, never a path from the server.
+	for _, p := range []string{root + "/.jellyfin/log.txt", root + "/.q2/apps/jellyfin/log.txt", root + "/_explaylist_data/Navidrome - X.m3u", root + "/Subsonic/A/1.mp3", root + "/Navidrome/A/1.mp3"} {
 		if Owned(root, p, nil) {
 			t.Fatal("owned:", p)
 		}
@@ -261,7 +260,7 @@ func TestManifestRoundTrip(t *testing.T) {
 		t.Fatal(err, m)
 	}
 	m.Songs["1"] = &Entry{ID: "1", Path: "/x", Quality: "original", Size: 5, Items: []string{"album:a"}, Meta: "h"}
-	if err := m.Save(dir, p); err != nil {
+	if err := m.Save(p); err != nil {
 		t.Fatal(err)
 	}
 	m2, err := LoadManifest(p)
@@ -291,7 +290,7 @@ func TestManifestSaveStreams(t *testing.T) {
 	empty := &Manifest{Songs: map[string]*Entry{}, Playlists: map[string]string{}, Imported: map[string]bool{},
 		PlaylistSums: map[string]string{}}
 	for _, m := range []*Manifest{full, empty} {
-		if err := m.Save(dir, p); err != nil {
+		if err := m.Save(p); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := LoadManifest(p); err != nil || !reflect.DeepEqual(got, m) {
@@ -315,7 +314,7 @@ func TestManifestLoadStreams(t *testing.T) {
 		id := fmt.Sprint("s", i)
 		m.Songs[id] = &Entry{ID: id, Path: dir + "/Jellyfin/A/x/" + id + ".opus", Quality: "opus-128", Items: []string{"album:a"}}
 	}
-	if err := m.Save(dir, p); err != nil {
+	if err := m.Save(p); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := LoadManifest(p); err != nil || !reflect.DeepEqual(got, m) {
@@ -354,7 +353,7 @@ func TestManifestSaveLoadShareMemory(t *testing.T) {
 	if n := testing.AllocsPerRun(5, func() { m.write(io.Discard) }); n > 2500 && !raceOn {
 		t.Errorf("%.0f allocations to write 1,000 songs", n)
 	}
-	if err := m.Save(dir, p); err != nil {
+	if err := m.Save(p); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadManifest(p)
@@ -406,11 +405,7 @@ func TestWritesRefuseOutsideOwned(t *testing.T) {
 	if err := (&Manifest{}).WriteM3U(root, root+"/_explaylist_data/Other.m3u", nil); err == nil {
 		t.Fatal("m3u other")
 	}
-	m := &Manifest{Songs: map[string]*Entry{}}
-	if err := m.Save(root, root+"/elsewhere/manifest.json"); err == nil {
-		t.Fatal("save")
-	}
-	for _, d := range []string{"Music", "_explaylist_data", "elsewhere"} {
+	for _, d := range []string{"Music", "_explaylist_data"} {
 		if _, err := os.Stat(root + "/" + d); err == nil {
 			t.Fatal(d, "created")
 		}
@@ -539,7 +534,7 @@ func TestSettleMoves(t *testing.T) {
 	}}
 	os.Rename(f("a.old"), f("a.new"))
 	os.Rename(f("b.old"), f("a.old"))
-	if err := m.Save(dir, p); err != nil {
+	if err := m.Save(p); err != nil {
 		t.Fatal(err)
 	}
 	m, err := LoadManifest(p)

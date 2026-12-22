@@ -4,6 +4,20 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+### Security
+
+- **A hostile or broken server can no longer run the app out of memory with one small list page.** A page of 50,000 empty items, only 146 KB, took about 46 MB to read, close to the app's 48 MB limit, so the app could be stopped and restarted. Lists now come from the server at most 500 items a request (the list of playlists and an album's songs too, which came whole), and an answer holding more than asked is read only as far as asked, the rest skipped unread; a server that sends a whole playlist at once still works, a page at a time. What you see doesn't change: every list still comes whole.
+
+### Changed
+
+- **Jellyfin runs from either app folder.** Q2 Pod 2.0.6 and later can move a card app from `.jellyfin/` to `.q2/apps/jellyfin/`. Jellyfin now keeps all its files in whichever folder it runs from (Q2 Pod names it in `Q2_APP_DIR`), so after such a move it is still signed in, with its settings, Sync choices and records of what it synced. It used to look for its sync records only in `.jellyfin/`, so a moved app would have lost track of the songs on the card. Jellyfin's `q2app` now says `relocatable=1`, so Q2 Pod moves it there when you update it from the App Store; older Q2 Pod ignores it.
+
+### Fixed
+
+- **Plays of synced songs reach Jellyfin on Q2 Pod 2.0.6 and later.** Q2 Pod 2.0.6 keeps a new play log in `.q2/data/scrobbler.log` on a card that has none at its root, and Report Plays to Server read only `.scrobbler.log` at the root, so on such a card no play of a synced song was reported. Both places are read now; a card that already had a root log was not affected.
+- **A half-written cover or lyrics file left by a power cut is cleaned up.** A `cover.jpg.tmp` or `.lrc.tmp` left in an album folder under `Jellyfin/` stayed there for good; the next sync now deletes one that is over an hour old.
+- **The log no longer says "no answer, may count twice" when the server turned a play report down** with a 4xx answer (a song deleted on the server: 404). Nothing was counted twice; only the log line was wrong.
+
 ## [0.8.4] - 2026-12-07
 
 ### Highlights

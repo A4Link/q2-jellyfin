@@ -213,11 +213,9 @@ func (m *Manifest) MovePlaylist(root, name, to string) error {
 	return nil
 }
 
-// Save writes the manifest atomically.
-func (m *Manifest) Save(root, path string) error {
-	if err := checkOwned(root, path, m); err != nil {
-		return err
-	}
+// Save writes the manifest atomically to path, in the app's own folder (.jellyfin/ or
+// .q2/apps/jellyfin/): a path of the app's, never one from the server, so not through Owned.
+func (m *Manifest) Save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

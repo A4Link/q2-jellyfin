@@ -97,7 +97,8 @@ type Runner struct {
 	Free    func() int64
 	Reserve func() int64
 
-	root string
+	root string // the card
+	dir  string // the app's folder: .jellyfin/ or .q2/apps/jellyfin/ (Q2 Pod 2.0.6+)
 	src  MediaSource
 	log  *applog.Log
 	onOp func(op, path string) // tests: "download" and "remove", in order
@@ -122,12 +123,12 @@ type Runner struct {
 	meter       meter
 }
 
-func New(root string, src MediaSource, log *applog.Log) *Runner {
+func New(root, dir string, src MediaSource, log *applog.Log) *Runner {
 	return &Runner{Backoff: []time.Duration{2 * time.Second, 8 * time.Second, 30 * time.Second},
-		CardMounted: q2.CardMounted, Now: time.Now, root: root, src: src, log: log, stat: Snapshot{State: "idle"}}
+		CardMounted: q2.CardMounted, Now: time.Now, root: root, dir: dir, src: src, log: log, stat: Snapshot{State: "idle"}}
 }
 
-func (r *Runner) manifestPath() string { return filepath.Join(r.root, ".jellyfin", "manifest.json") }
+func (r *Runner) manifestPath() string { return filepath.Join(r.dir, "manifest.json") }
 
 func (r *Runner) logf(format string, a ...any) {
 	if r.log != nil {
@@ -145,7 +146,7 @@ func (r *Runner) Start(p plan.Plan) error {
 	}
 	// Older builds kept the whole plan here, megabytes for an Entire Library that ran the app out of
 	// memory (I16); nothing reads it.
-	library.Remove(r.root, filepath.Join(r.root, ".jellyfin", "pending.json"))
+	os.Remove(filepath.Join(r.dir, "pending.json"))
 	r.plan = &p
 	r.launch()
 	return nil
@@ -357,7 +358,7 @@ func (r *Runner) edit(wait bool, f func(*library.Manifest) (bool, error)) error 
 	}
 	changed, err := f(m)
 	if changed {
-		if serr := m.Save(r.root, r.manifestPath()); err == nil {
+		if serr := m.Save(r.manifestPath()); err == nil {
 			err = serr
 		}
 	}

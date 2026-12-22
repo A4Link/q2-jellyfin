@@ -1,10 +1,10 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 
-	"github.com/A4Link/q2-jellyfin/internal/library"
 	"github.com/A4Link/q2-jellyfin/internal/q2spot"
 )
 
@@ -12,7 +12,7 @@ import (
 // played on Q2 Pod before 1.7.3. Nothing adds to it now and a sync doesn't use it; Quality and
 // Storage's Clear Playback Cache, shown while it holds songs, removes them.
 
-func (d *daemon) cacheDir() string { return filepath.Join(d.card, ".jellyfin", "cache") }
+func (d *daemon) cacheDir() string { return filepath.Join(d.dir, "cache") }
 
 type cached struct {
 	path string
@@ -57,7 +57,7 @@ func (d *daemon) cacheRows() []q2spot.Row {
 func (d *daemon) clearCache() int64 {
 	var n int64
 	for _, c := range d.cacheFiles() {
-		if library.Remove(d.card, c.path) == nil {
+		if err := os.Remove(c.path); err == nil || errors.Is(err, os.ErrNotExist) {
 			n += c.size
 		}
 	}

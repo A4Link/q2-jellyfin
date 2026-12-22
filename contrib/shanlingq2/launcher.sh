@@ -1,17 +1,19 @@
 #!/bin/sh
-# Installed as /mnt/mmc/.jellyfin/run. Q2 Pod starts it from Streaming's Jellyfin row (a card app,
-# q2-pod's patch/addon.c). It runs from /tmp, never the card: this launcher is copied there and the
+# Installed as /mnt/mmc/.jellyfin/run, or /mnt/mmc/.q2/apps/jellyfin/run once Q2 Pod (2.0.6+) has
+# moved the app. Q2 Pod starts it from Streaming's Jellyfin row (a card app, q2-pod's
+# patch/addon.c), with the app's folder in Q2_APP_DIR; older firmware sets none, so then it is
+# this script's own folder. It runs from /tmp, never the card: this launcher is copied there and the
 # card's copy left at once (exec), and the app is copied there by the loop (Q2 Pod waits for run on
 # its UI thread, so a copy before the loop would freeze the Q2), so nothing keeps the card busy and
 # USB storage can always take it. The loop restarts the app after a failure,
 # waiting 5 s and doubling to a minute; an exit of 0 (stopped from the Q2 or the phone, or idle) ends
 # it. A failed run's stderr (a panic's trace) and exit code are kept in /tmp/q2-jellyfin.crash, which
-# the next start puts in .jellyfin/log.txt. Q2 Pod stops it with a TERM to the loop's pid in
+# the next start puts in the app folder's log.txt. Q2 Pod stops it with a TERM to the loop's pid in
 # /tmp/q2-jellyfin.
 pid=/tmp/q2-jellyfin
 if [ "$1" != --loop ]; then
     [ -f $pid ] && kill -0 "$(cat $pid)" 2>/dev/null && exit 0
-    dir=$(cd "$(dirname "$0")" && pwd)
+    dir=${Q2_APP_DIR:-$(cd "$(dirname "$0")" && pwd)}
     cp -f "$0" /tmp/q2-jellyfin.run || exit 1
     cd /tmp
     exec /bin/sh /tmp/q2-jellyfin.run --loop "$dir"

@@ -53,7 +53,7 @@ var errSignedOut = syncer.ErrSignedOut
 type settings struct {
 	DefaultQuality string `json:"defaultQuality,omitempty"`
 	StreamQuality  string `json:"streamQuality,omitempty"`
-	KeepFree       string `json:"keepFree,omitempty"` // keepFreeSizes; "" is defaultKeepFree
+	KeepFree       string `json:"keepFree,omitempty"` // keepFree; "" is defaultKeepFree
 	// Swipe is Swipe Between Sections (swipe.go): "off", or "" or "on" (an earlier version's) for on.
 	Swipe string `json:"swipe,omitempty"`
 	// Sort is each list's sort ("albums", "artists", "playlists"; sort.go); none is Name, A to Z.
@@ -110,7 +110,7 @@ func (s *stateKeys) flush() error {
 
 // daemon is the running app: the Q2SPOT/1 handler (device) and what it drives.
 type daemon struct {
-	dir, card, tmp string // the app folder (.jellyfin), the card's root, /tmp
+	dir, card, tmp string // the app folder (.jellyfin/, or .q2/apps/jellyfin/ on Q2 Pod 2.0.6+), the card's root, /tmp
 	caps           fw.Caps
 	log            *applog.Log
 	state          *stateKeys
@@ -203,7 +203,7 @@ func newDaemon(dir, card, tmp string) *daemon {
 	d.loadServer()
 	d.loadEnded()                 // a session the server ended before a restart (session.go)
 	d.sectionsShown = d.swipeOn() // until the menu is asked: after a restart Q2 Pod may not ask it (review A7a-P1-8)
-	d.runner = syncer.New(card, src{d}, lg)
+	d.runner = syncer.New(card, dir, src{d}, lg)
 	d.runner.OnDone = d.syncDone
 	d.runner.Free = func() int64 { return d.free(d.card) }
 	d.runner.Reserve = func() int64 { return keepFreeBytes(d.settings().KeepFree) }
@@ -217,9 +217,9 @@ func newDaemon(dir, card, tmp string) *daemon {
 	d.stream.hearts = d.hearts
 	os.Remove(d.stream.urlsFile()) // its URL queue, after a crash
 	// Songs an earlier version fetched to play on Q2 Pod before 1.7.3 (M26).
-	ents, _ := os.ReadDir(filepath.Join(card, ".jellyfin", "stream"))
+	ents, _ := os.ReadDir(filepath.Join(dir, "stream"))
 	for _, e := range ents {
-		library.Remove(card, filepath.Join(card, ".jellyfin", "stream", e.Name()))
+		os.Remove(filepath.Join(dir, "stream", e.Name()))
 	}
 	d.state.setHold(false) // the state file, with the version
 	d.logCrash()
@@ -404,7 +404,7 @@ func (d *daemon) manifest() *library.Manifest {
 // manifestErr is manifest with why it couldn't be read: then nothing is known of what is on the
 // card, and the Sync page offers no preview, which would plan the whole selection again (M7).
 func (d *daemon) manifestErr() (*library.Manifest, error) {
-	p := filepath.Join(d.card, ".jellyfin", "manifest.json")
+	p := filepath.Join(d.dir, "manifest.json")
 	st, err := os.Stat(p)
 	d.manMu.Lock()
 	defer d.manMu.Unlock()

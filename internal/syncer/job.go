@@ -164,7 +164,7 @@ func (j *job) save() error {
 		return q2.ErrNoCard
 	}
 	j.op("save", "")
-	if err := j.m.Save(j.root, j.manifestPath()); err != nil {
+	if err := j.m.Save(j.manifestPath()); err != nil {
 		return j.cardErr(err)
 	}
 	j.unsaved, j.saved = 0, j.Now()
@@ -207,7 +207,9 @@ func (j *job) dropStale() int {
 
 // dropParts deletes the unfinished downloads (.part and .part.key under Jellyfin/) that this run
 // won't continue: a song paused, cut or left by a restart, then taken out of Sync, whose .part no
-// removal would ever be for (audit 2026-11-10 #7). Once a run, in its background.
+// removal would ever be for (audit 2026-11-10 #7). Once a run, in its background. It also deletes
+// a .tmp a write cut by a power loss left (cover.jpg.tmp, Song.lrc.tmp), once over tmpAge old: a
+// younger one may be a write in progress, such as a preview's lyrics (N10).
 func (j *job) dropParts() {
 	want := map[string]bool{} // the planned songs' paths
 	for _, ws := range [][]plan.Want{j.p.Add, j.p.Replace} {
@@ -217,6 +219,12 @@ func (j *job) dropParts() {
 	}
 	filepath.WalkDir(filepath.Join(j.root, "Jellyfin"), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(p, ".tmp") {
+			if fi, err := d.Info(); err == nil && j.Now().Sub(fi.ModTime()) > tmpAge && library.Remove(j.root, p) == nil {
+				j.logf("sync: dropped %s", filepath.Base(p))
+			}
 			return nil
 		}
 		part := strings.TrimSuffix(p, ".key") // a .part's key goes with it
@@ -229,6 +237,9 @@ func (j *job) dropParts() {
 		return nil
 	})
 }
+
+// tmpAge is how old a .tmp under Jellyfin/ must be for dropParts to take it for a cut write's.
+const tmpAge = time.Hour
 
 // renames moves songs whose path changed, in batches of renameBatch: a batch's targets are saved
 // (Entry.Moving) before its files move, and its new paths go with the next save, so a crash or the

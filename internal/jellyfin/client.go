@@ -451,9 +451,40 @@ func (c *Client) items(ctx context.Context, q url.Values) (itemPage, error) {
 	q.Set("userId", c.c.UserID)
 	q.Set("fields", itemFields)
 	q.Set("enableImageTypes", "Primary")
-	var r itemPage
+	r := itemPage{keep: asked(q)}
 	err := c.call(ctx, "GET", "/Items", q, nil, &r)
 	return r, err
+}
+
+// eachItem calls f for every item of GET /Items for the signed-in user with q added, listPage at a
+// time (eachPage), so no answer holds more than listPage items (review 1222 P1-3). Items tied on
+// every sort key can swap between pages, one coming twice and another never, so fewer distinct
+// items than the total is ErrChanged, as in allMusicItems (review 1222 P2-2).
+func (c *Client) eachItem(ctx context.Context, q url.Values, f func(wireItem)) error {
+	q.Set("userId", c.c.UserID)
+	q.Set("fields", itemFields)
+	q.Set("enableImageTypes", "Primary")
+	got := map[string]bool{}
+	total, err := c.eachPage(ctx, "/Items", q, 0, func(w wireItem) {
+		got[w.ID] = true
+		f(w)
+	})
+	if err == nil && len(got) < total {
+		err = ErrChanged
+	}
+	return err
+}
+
+// asked is the most items an /Items request uses, for itemPage.keep: its limit (at least 1: a limit
+// of 0 asks only for the total), or the ids it names; 0, every item, for neither.
+func asked(q url.Values) int {
+	if n, err := strconv.Atoi(q.Get("limit")); err == nil {
+		return max(n, 1)
+	}
+	if ids := q.Get("ids"); ids != "" {
+		return strings.Count(ids, ",") + 1
+	}
+	return 0
 }
 
 // item is GET /Items/{id} for the signed-in user, which must be of type kind: anything else (the
@@ -478,15 +509,14 @@ func (c *Client) Playlists(ctx context.Context, order string, reverse bool) ([]P
 	if err != nil {
 		return nil, err
 	}
-	r, err := c.items(ctx, q)
-	if err != nil {
-		return nil, err
-	}
 	var out []Playlist
-	for _, w := range r.Items {
+	err = c.eachItem(ctx, q, func(w wireItem) {
 		if w.MediaType == "" || w.MediaType == "Audio" { // video playlists stay out
 			out = append(out, w.playlist())
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -528,7 +558,8 @@ func (c *Client) PlaylistSongs(ctx context.Context, id string, hearts bool) ([]S
 
 // orders are the orders each list can come in from the server, by key: its sortBy, then the
 // directions of each, natural (names A to Z, dates newest first, longest first) and turned round.
-// A name breaking a tie stays A to Z either way, unless the name is the order.
+// A name breaking a tie stays A to Z either way, unless the name is the order. A paged list ends
+// with DateCreated, so items alike in every other key keep one order between pages (review 1222 P2-2).
 var orders = map[string]map[string]struct{ by, natural, turned string }{
 	"albums": {
 		"name":        {"SortName", "Ascending", "Descending"},
@@ -541,9 +572,9 @@ var orders = map[string]map[string]struct{ by, natural, turned string }{
 		"added": {"DateCreated,SortName", "Descending,Ascending", "Ascending,Ascending"},
 	},
 	"playlists": {
-		"name":     {"SortName", "Ascending", "Descending"},
+		"name":     {"SortName,DateCreated", "Ascending,Ascending", "Descending,Ascending"},
 		"added":    {"DateCreated,SortName", "Descending,Ascending", "Ascending,Ascending"},
-		"duration": {"Runtime,SortName", "Descending,Ascending", "Ascending,Ascending"},
+		"duration": {"Runtime,SortName,DateCreated", "Descending,Ascending,Ascending", "Ascending,Ascending,Ascending"},
 	},
 }
 
@@ -593,16 +624,23 @@ func (c *Client) Album(ctx context.Context, id string) (Album, []Song, error) {
 	return a, s, nil
 }
 
-// AlbumSongs is Album's songs without the album: one request, for a caller that has the album
-// from a list already (an artist's albums). hearts asks for each song's user data (Favorite), which
-// Jellyfin sends unless told not to; the Sync check reads none.
+// AlbumSongs is Album's songs without the album, listPage a request, for a caller that has the
+// album from a list already (an artist's albums). hearts asks for each song's user data (Favorite),
+// which Jellyfin sends unless told not to; the Sync check reads none. Each song is converted as it
+// comes, so a big album's raw items never pile up.
 func (c *Client) AlbumSongs(ctx context.Context, id string, hearts bool) ([]Song, error) {
-	r, err := c.items(ctx, url.Values{"parentId": {id}, "includeItemTypes": {"Audio"}, "recursive": {"true"},
-		"sortBy": {"ParentIndexNumber,IndexNumber,SortName"}, "enableUserData": {strconv.FormatBool(hearts)}})
+	out := []Song{}
+	err := c.eachItem(ctx, url.Values{"parentId": {id}, "includeItemTypes": {"Audio"}, "recursive": {"true"},
+		"sortBy": {"ParentIndexNumber,IndexNumber,SortName,DateCreated"}, "enableUserData": {strconv.FormatBool(hearts)}},
+		func(w wireItem) {
+			if w.Type == "" || w.Type == "Audio" {
+				out = append(out, w.song())
+			}
+		})
 	if err != nil {
 		return nil, listErr(err) // Jellyfin answers 400 for an album it doesn't know: a 404 is a proxy's
 	}
-	return songs(r.Items), nil
+	return out, nil
 }
 
 // Artists lists album artists, as Jellyfin's music library does.
@@ -732,10 +770,10 @@ func (c *Client) eachPage(ctx context.Context, p string, q url.Values, done int,
 	for start := 0; ; start += listPage {
 		q.Set("startIndex", strconv.Itoa(start))
 		q.Set("limit", strconv.Itoa(listPage))
-		var r itemPage
+		r := itemPage{keep: listPage}
 		err := c.call(ctx, "GET", p, q, nil, &r)
 		if errors.Is(err, ErrUnreachable) && ctx.Err() == nil { // once more: a dropped page ends no check
-			r = itemPage{}
+			r = itemPage{keep: listPage}
 			err = c.call(ctx, "GET", p, q, nil, &r)
 		}
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -340,9 +341,9 @@ func TestListOrders(t *testing.T) {
 		{"albums", "albumartist", "AlbumArtist,SortName", "Ascending,Ascending", "Descending,Ascending"},
 		{"artists", "name", "SortName", "Ascending", "Descending"},
 		{"artists", "added", "DateCreated,SortName", "Descending,Ascending", "Ascending,Ascending"},
-		{"playlists", "name", "SortName", "Ascending", "Descending"},
+		{"playlists", "name", "SortName,DateCreated", "Ascending,Ascending", "Descending,Ascending"},
 		{"playlists", "added", "DateCreated,SortName", "Descending,Ascending", "Ascending,Ascending"},
-		{"playlists", "duration", "Runtime,SortName", "Descending,Ascending", "Ascending,Ascending"},
+		{"playlists", "duration", "Runtime,SortName,DateCreated", "Descending,Ascending,Ascending", "Ascending,Ascending,Ascending"},
 	} {
 		for _, rev := range []bool{false, true} {
 			by, order = "", ""
@@ -1273,6 +1274,41 @@ func TestTinyArrayValuesRefused(t *testing.T) {
 	}
 }
 
+// A page of 50,000 empty items, within maxValues and 146 KB, decoded to about 46 MB of the app's
+// 48 MB: a page now decodes only the items it asked for, skipping the rest as it reads them, so a
+// server that ignores limit still pages (A2-P1-7).
+func TestPageDecodesOnlyAsked(t *testing.T) {
+	body := []byte(`{"Items":[` + strings.Repeat("{},", maxValues-1) + `{}],"TotalRecordCount":50000,"StartIndex":0}`)
+	var all itemPage
+	json.Unmarshal(body, &all)
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	before := ms.TotalAlloc
+	r := itemPage{keep: 500}
+	if err := json.Unmarshal(body, &r); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&ms)
+	if len(r.Items) != 500 || r.TotalRecordCount != 50000 || r.StartIndex == nil || len(all.Items) != 50000 {
+		t.Fatalf("%d items (%d with keep 0), total %d", len(r.Items), len(all.Items), r.TotalRecordCount)
+	}
+	if got := ms.TotalAlloc - before; got > 16<<20 && !raceOn {
+		t.Errorf("%d MB allocated for a page of 500", got>>20)
+	}
+	for _, b := range []string{`[]`, `{"Items":{}}`, `{"Items":[1]}`} {
+		if json.Unmarshal([]byte(b), &itemPage{}) == nil {
+			t.Errorf("%s: no error", b)
+		}
+	}
+	var lower itemPage
+	if json.Unmarshal([]byte(`{"items":[{"Id":"a"}],"totalrecordcount":1,"Other":[1,2]}`), &lower); len(lower.Items) != 1 || lower.TotalRecordCount != 1 {
+		t.Errorf("keys in another case: %+v", lower)
+	}
+	if got := asked(url.Values{"ids": {"a,b,c"}}); got != 3 || asked(url.Values{"limit": {"0"}}) != 1 || asked(url.Values{}) != 0 {
+		t.Errorf("asked: %d", got)
+	}
+}
+
 // ImageTags keeps only Primary: a hostile answer's ImageTags of 100,000 keys is skipped, not
 // kept in a map, and the cover tag still comes through.
 func TestImageTagsOnlyPrimary(t *testing.T) {
@@ -1649,6 +1685,127 @@ func TestPlaylistServerIgnoresLimit(t *testing.T) {
 	}
 }
 
+// An album's songs and the list of playlists come listPage at a time, whole: no answer is asked for
+// more than 500 items, so a hostile one can't fill memory with them (review 1222 P1-3).
+func TestAlbumSongsAndPlaylistsPaged(t *testing.T) {
+	var reqs, unlimited atomic.Int32
+	_, srv := newFake(t, map[string]http.HandlerFunc{
+		"/Items": func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			reqs.Add(1)
+			if q.Get("limit") != strconv.Itoa(listPage) {
+				unlimited.Add(1)
+			}
+			start, _ := strconv.Atoi(q.Get("startIndex"))
+			typ := "Audio"
+			if q.Get("includeItemTypes") == "Playlist" {
+				typ = "Playlist"
+			}
+			var b strings.Builder
+			for i := start; i < min(start+listPage, 1200); i++ {
+				fmt.Fprintf(&b, `{"Id":"i%d","Type":"%s","Name":"N%d"},`, i, typ, i)
+			}
+			fmt.Fprintf(w, `{"Items":[%s],"TotalRecordCount":1200,"StartIndex":%d}`, strings.TrimSuffix(b.String(), ","), start)
+		},
+	})
+	c := signedIn(t, srv)
+	songs, err := c.AlbumSongs(context.Background(), "al1", false)
+	if err != nil || len(songs) != 1200 || songs[1199].ID != "i1199" {
+		t.Fatalf("album: %d songs, %v", len(songs), err)
+	}
+	pls, err := c.Playlists(context.Background(), "name", false)
+	if err != nil || len(pls) != 1200 {
+		t.Fatalf("%d playlists, %v", len(pls), err)
+	}
+	if reqs.Load() != 6 || unlimited.Load() != 0 {
+		t.Errorf("%d requests, %d without limit=%d", reqs.Load(), unlimited.Load(), listPage)
+	}
+}
+
+// Items tied on every sort key can swap places between two pages, one coming twice and another
+// never: an album's songs or the list of playlists that sends fewer items than its total is
+// ErrChanged, as allMusicItems is, and DateCreated breaks the tie (review 1222 P2-2). A video
+// playlist the list leaves out still counts as sent.
+func TestPagedListsCatchATieSwap(t *testing.T) {
+	var swap atomic.Bool
+	var albumBy atomic.Value
+	_, srv := newFake(t, map[string]http.HandlerFunc{
+		"/Items": func(w http.ResponseWriter, r *http.Request) {
+			q := r.URL.Query()
+			start, _ := strconv.Atoi(q.Get("startIndex"))
+			typ := "Audio"
+			if q.Get("includeItemTypes") == "Playlist" {
+				typ = "Playlist"
+			} else {
+				albumBy.Store(q.Get("sortBy"))
+			}
+			order := make([]int, 501)
+			for i := range order {
+				order[i] = i
+			}
+			if start > 0 && swap.Load() { // the tied pair 499/500 comes the other way round this time
+				order[499], order[500] = 500, 499
+			}
+			var b strings.Builder
+			for i := start; i < min(start+listPage, 501); i++ {
+				media := "Audio"
+				if order[i] == 0 {
+					media = "Video"
+				}
+				fmt.Fprintf(&b, `{"Id":"i%d","Type":"%s","MediaType":"%s","Name":"Same","IndexNumber":1},`, order[i], typ, media)
+			}
+			fmt.Fprintf(w, `{"Items":[%s],"TotalRecordCount":501,"StartIndex":%d}`, strings.TrimSuffix(b.String(), ","), start)
+		},
+	})
+	c := signedIn(t, srv)
+	ctx := context.Background()
+	songs, err := c.AlbumSongs(ctx, "al1", false)
+	if err != nil || len(songs) != 501 {
+		t.Fatalf("album: %d songs, %v", len(songs), err)
+	}
+	if by, _ := albumBy.Load().(string); !strings.HasSuffix(by, ",DateCreated") {
+		t.Errorf("album songs sortBy=%q, want DateCreated last", by)
+	}
+	pls, err := c.Playlists(ctx, "name", false)
+	if err != nil || len(pls) != 500 {
+		t.Fatalf("%d playlists, %v, want 500 (the video one left out)", len(pls), err)
+	}
+	swap.Store(true)
+	if songs, err := c.AlbumSongs(ctx, "al1", false); !errors.Is(err, ErrChanged) {
+		t.Errorf("album: %d songs, %v, want ErrChanged", len(songs), err)
+	}
+	if pls, err := c.Playlists(ctx, "name", false); !errors.Is(err, ErrChanged) {
+		t.Errorf("%d playlists, %v, want ErrChanged", len(pls), err)
+	}
+}
+
+// /UserViews keeps no more than listPage libraries: the 50,000 empty items maxValues lets through
+// would otherwise be built whole, about 50 MB, past the app's 48 MB (review 1222 P2-1). A raw
+// server, as newFake answers /UserViews itself.
+func TestUserViewsKeepsOnlyAPage(t *testing.T) {
+	if raceOn {
+		t.Skip("heap sizes are not meaningful under -race")
+	}
+	var b strings.Builder
+	b.WriteString(`{"Items":[{"Id":"m","CollectionType":"music"}`)
+	for i := 1; i < maxValues; i++ {
+		b.WriteString(`,{}`)
+	}
+	b.WriteString(`],"TotalRecordCount":50000}`)
+	body := []byte(b.String())
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
+	defer srv.Close()
+	c := signedIn(t, srv)
+	var err error
+	got := peakHeap(func() { err = c.CheckMusic(context.Background()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got > 16<<20 {
+		t.Errorf("peak heap %d MB for a %d KB /UserViews", got>>20, len(body)>>10)
+	}
+}
+
 // A page that doesn't say where it starts is taken only as the first: a server that ignores
 // startIndex and leaves StartIndex out stops at its second page.
 func TestPagingStopsWithoutStartIndex(t *testing.T) {
@@ -1781,5 +1938,102 @@ func TestCallLimitCutsDrip(t *testing.T) {
 	})
 	if err := signedIn(t, srv).Ping(context.Background()); err == nil {
 		t.Fatal("a dripping answer was read to its end")
+	}
+}
+
+// peakHeap runs f while sampling the heap, and returns the most in use above where it started.
+func peakHeap(f func()) uint64 {
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	base := ms.HeapInuse
+	var top atomic.Uint64
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		var m runtime.MemStats
+		for {
+			runtime.ReadMemStats(&m)
+			if m.HeapInuse > top.Load() {
+				top.Store(m.HeapInuse)
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+	f()
+	close(stop)
+	<-done
+	return max(top.Load(), base) - base
+}
+
+// manyKeys is a page with one object of keys as big as maxBody allows, put between pre and post:
+// keys in an object aren't counted by maxValues, so the page passes call's checks.
+func manyKeys(pre, post string) []byte {
+	var b strings.Builder
+	b.WriteString(pre + "{")
+	for i := 0; b.Len() < maxBody-100; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `"%x":0`, i)
+	}
+	b.WriteString("}" + post)
+	return []byte(b.String())
+}
+
+// A page's unknown key, or an item past keep, is skipped without building it: an object of a
+// million keys there would otherwise take about 80 MB, past the app's 48 MB (review 2026-12-22 P1-1).
+func TestPageSkipsWithoutBuilding(t *testing.T) {
+	if raceOn {
+		t.Skip("heap sizes are not meaningful under -race")
+	}
+	for _, c := range []struct {
+		name string
+		body []byte
+		keep int
+	}{
+		{"unknown key", manyKeys(`{"Items":[{"Id":"a"}],"TotalRecordCount":1,"Other":`, `}`), 500},
+		{"item past keep", manyKeys(`{"Items":[{"Id":"a"},`, `],"TotalRecordCount":2}`), 1},
+	} {
+		r := itemPage{keep: c.keep}
+		var err error
+		got := peakHeap(func() { err = json.Unmarshal(c.body, &r) })
+		if err != nil || len(r.Items) != 1 || r.Items[0].ID != "a" {
+			t.Fatalf("%s: %v, %+v", c.name, err, r.Items)
+		}
+		if got > 16<<20 {
+			t.Errorf("%s: peak heap %d MB for a %d MB page", c.name, got>>20, len(c.body)>>20)
+		}
+	}
+}
+
+// Search sends limit=50, and keeps no more than that from a server that ignores it: 50,000 albums
+// a time would otherwise be decoded and kept (review 2026-12-22 P1-2).
+func TestSearchKeepsOnlyLimit(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"Items":[`)
+	for i := range maxValues {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"Id":"%d"}`, i)
+	}
+	b.WriteString(`],"TotalRecordCount":50000}`)
+	body := []byte(b.String())
+	_, srv := newFake(t, map[string]http.HandlerFunc{"/Items": func(w http.ResponseWriter, r *http.Request) { w.Write(body) }})
+	c := signedIn(t, srv)
+	var al []Album
+	var so []Song
+	var err error
+	got := peakHeap(func() { al, so, err = c.Search(context.Background(), "x", 0) })
+	if err != nil || len(al) != 50 || len(so) != 50 {
+		t.Fatalf("%d albums, %d songs, %v", len(al), len(so), err)
+	}
+	if got > 16<<20 && !raceOn {
+		t.Errorf("peak heap %d MB for a search of 50", got>>20)
 	}
 }

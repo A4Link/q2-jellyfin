@@ -21,8 +21,9 @@ func TestQ2AppName(t *testing.T) { // package.py zips this file as it is
 	// favdir (U30): the folder the sync fills, whose songs' hearts Q2 Pod reports in fav.log.
 	// root=1: Q2 Pod 1.9.1+ runs a card app as uid 1000 without it, and then the sign-in's key
 	// (creds.KeyPath, root's, 0600, in /data) can't be read or made, and the token goes plain.
+	// relocatable=1: Q2 Pod 2.0.6+ may move the app to .q2/apps/jellyfin/ (reloc_test.go).
 	for _, w := range []string{"name=Jellyfin\n", "search=Search Jellyfin\n", "stop=0\n",
-		"more=npqueue Play Queue\n", "favdir=Jellyfin\n", "root=1\n"} {
+		"more=npqueue Play Queue\n", "favdir=Jellyfin\n", "root=1\n", "relocatable=1\n"} {
 		if !strings.Contains(string(b), w) {
 			t.Errorf("q2app lacks %q", w)
 		}

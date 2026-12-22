@@ -12,7 +12,7 @@ import (
 // putCache puts a song of n bytes in the playback cache, as an earlier version left it.
 func putCache(t *testing.T, d *tdaemon, name string, n int) string {
 	t.Helper()
-	p := filepath.Join(d.card, ".jellyfin", "cache", name)
+	p := filepath.Join(d.dir, "cache", name)
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	if err := os.WriteFile(p, make([]byte, n), 0o644); err != nil {
 		t.Fatal(err)

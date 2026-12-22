@@ -88,7 +88,7 @@ func TestFavLogTaken(t *testing.T) {
 	n := &nav{albums: 1, songsPer: 3, favs: 1}
 	d := newTestDaemon(t, n, "urls fav", true)
 	m, _ := reportSongs(d.card)
-	m.Save(d.card, filepath.Join(d.dir, "manifest.json"))
+	m.Save(filepath.Join(d.dir, "manifest.json"))
 	aside := d.favPath() + ".taking"
 	d.favLines(t, press("item", "1", "al0.1")+press("path", "1", m.Songs["blue1"].Path))
 	now := time.Now()
@@ -293,7 +293,7 @@ func TestFavManifestUnreadable(t *testing.T) {
 	if !exists(d.favPath()+".taking") || len(d.outbox()) != 0 {
 		t.Fatalf("aside %v, outbox %+v", exists(d.favPath()+".taking"), d.outbox())
 	}
-	m.Save(d.card, man)
+	m.Save(man)
 	d.take()
 	if got := favs(d.outbox()); !slices.Equal(got, []string{"blue1 on"}) || exists(d.favPath()+".taking") {
 		t.Fatalf("outbox %q", got)

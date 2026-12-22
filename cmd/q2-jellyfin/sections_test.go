@@ -42,7 +42,7 @@ func TestSectionSearch(t *testing.T) {
 // A search asks the server only for the kinds its section shows, and its later replies reuse the
 // first one's answer: one request on Artists, two (albums, songs) on Albums however many replies.
 func TestSearchAsksOnlyWhatItShows(t *testing.T) {
-	n := &nav{albums: 1, songsPer: 60} // an album and 60 songs: more than one reply
+	n := &nav{albums: 1, songsPer: 60} // an album and 60 songs, of which Search keeps the 50 it asks for: more than one reply
 	d := newTestDaemon(t, n, "", true)
 	d.do("artists")
 	before := n.searchReqs.Load()
@@ -63,7 +63,7 @@ func TestSearchAsksOnlyWhatItShows(t *testing.T) {
 		r = d.do("search", "x", r.Cursor)
 		got = append(got, titles(r)...)
 	}
-	if len(got) != 61 || got[0] != "Album 000" || !strings.Contains(got[60], "Song") {
+	if len(got) != 51 || got[0] != "Album 000" || !strings.Contains(got[50], "Song") {
 		t.Fatalf("album search %d rows: %q … %q", len(got), got[0], got[len(got)-1])
 	}
 	if got := n.searchReqs.Load() - before; got != 2 {

@@ -11,47 +11,32 @@ import (
 // this, rather than filling it (syncer.Runner.Reserve). The Q2 needs room of its own: its library
 // database, playlists, a firmware update.
 
-var keepFreeSizes = []string{"256M", "512M", "1G", "2G"}
+// keepFree are the choices, in Settings' order: the setting's value, its bytes (decimal, 512 MB =
+// 512,000,000, as size() shows sizes, so the setting and the Sync page's messages read the same)
+// and its name.
+var keepFree = []struct {
+	v     string
+	bytes int64
+	name  string
+}{{"256M", 256e6, "256 MB"}, {"512M", 512e6, "512 MB"}, {"1G", 1e9, "1 GB"}, {"2G", 2e9, "2 GB"}}
 
 const defaultKeepFree = "512M"
 
-// keepFreeBytes is the setting in bytes, decimal (512 MB = 512,000,000) as size() shows sizes, so
-// the setting and the Sync page's messages read the same.
-func keepFreeBytes(v string) int64 {
-	switch v {
-	case "256M":
-		return 256e6
-	case "1G":
-		return 1e9
-	case "2G":
-		return 2e9
-	}
-	return 512e6
-}
-
-func keepFreeName(v string) string {
-	switch v {
-	case "256M":
-		return "256 MB"
-	case "1G":
-		return "1 GB"
-	case "2G":
-		return "2 GB"
-	}
-	return "512 MB"
-}
-
-func nextKeepFree(v string) string {
-	if v == "" {
-		v = defaultKeepFree
-	}
-	for i, s := range keepFreeSizes {
-		if s == v {
-			return keepFreeSizes[(i+1)%len(keepFreeSizes)]
+// keepFreeAt is v's place in keepFree; the default's for "" or a value no build writes.
+func keepFreeAt(v string) int {
+	for i, k := range keepFree {
+		if k.v == v {
+			return i
 		}
 	}
-	return defaultKeepFree
+	return keepFreeAt(defaultKeepFree)
 }
+
+func keepFreeBytes(v string) int64 { return keepFree[keepFreeAt(v)].bytes }
+
+func keepFreeName(v string) string { return keepFree[keepFreeAt(v)].name }
+
+func nextKeepFree(v string) string { return keepFree[(keepFreeAt(v)+1)%len(keepFree)].v }
 
 // spaceRows say why a run stopped at Space to Keep Free, and what to do; nil for any other stop.
 func spaceRows(err error) []q2spot.Row {

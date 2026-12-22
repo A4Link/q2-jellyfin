@@ -116,7 +116,7 @@ func TestEveryChoiceIsAskedOfTheServer(t *testing.T) {
 				got, _ := sent[list]().(string)
 				by, _, _ := strings.Cut(got, " ")
 				if c == byRandom {
-					if by != "SortName" {
+					if first, _, _ := strings.Cut(by, ","); first != "SortName" {
 						t.Errorf("%s random asked %q, want the list by name to shuffle", list, got)
 					}
 					continue
@@ -140,7 +140,7 @@ func TestEveryChoiceIsAskedOfTheServer(t *testing.T) {
 	d.do("setorder", "playlists turned")
 	forget()
 	d.do("playlists")
-	if got := n.playlistSort.Load(); got != "Runtime,SortName Ascending,Ascending" {
+	if got := n.playlistSort.Load(); got != "Runtime,SortName,DateCreated Ascending,Ascending,Ascending" {
 		t.Errorf("shortest first asked %q", got)
 	}
 	d.do("setsort", "artists added")
