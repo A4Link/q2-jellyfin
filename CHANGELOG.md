@@ -4,6 +4,8 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-22
+
 ### Highlights
 
 - **Ready for Q2 Pod 2.0.6's new app folder:** Q2 Pod 2.0.6 and later move Jellyfin to `.q2/apps/jellyfin/` when you update it from the App Store, and it stays signed in there, with its settings, Sync choices and records of what it synced.
@@ -339,7 +341,8 @@ Plays and hearts
 - q2-subsonic's phone sign-in page (a port on the Wi-Fi with a QR code and PIN): the app opens no port; everything is typed on the Q2.
 - q2-subsonic's one-time `Navidrome/` folder migration: this app never touches another app's files.
 
-[Unreleased]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.4...HEAD
+[Unreleased]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.5...HEAD
+[0.8.5]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.4...q2-v0.8.5
 [0.8.4]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.3...q2-v0.8.4
 [0.8.3]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.2...q2-v0.8.3
 [0.8.2]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.1...q2-v0.8.2
