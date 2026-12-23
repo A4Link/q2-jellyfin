@@ -4,6 +4,12 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+### Highlights
+
+- **A mistake in `settings.json`, or a damaged one, no longer leads to your Opus songs being replaced with originals.** Sync stops and says what is wrong, and choosing a Sync Quality on the Q2 puts a mistyped one right, keeping your other settings.
+- **Playing is steadier:** the right songs follow the one you press, and each has its own lyrics, however quickly you press Play.
+- **If you still have the old MP3 quality,** the next sync replaces those songs once, as Opus at the same bitrate.
+
 ### Changed
 
 - **An MP3 quality kept from an early version is now Opus at the same bitrate.** The app stopped offering MP3 a while ago, but still synced and streamed at one saved in `settings.json`, and an MP3 the server cut short was kept as if whole. If you still have one, the next sync replaces those songs once, as Opus.
