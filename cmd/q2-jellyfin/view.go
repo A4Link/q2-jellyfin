@@ -49,7 +49,7 @@ type view struct {
 func (d *daemon) view() view {
 	sel, _ := d.selection()
 	m := d.manifest()
-	set := d.settings()
+	set, serr := d.settingsErr()
 	d.mu.Lock()
 	res, artists := maps.Clone(d.resolved), maps.Clone(d.artistAlbums)
 	d.mu.Unlock()
@@ -107,7 +107,9 @@ func (d *daemon) view() view {
 		_, fetched := res[key]
 		all := v.songsOf(it, known, func(s jellyfin.Song) {
 			of[i] = append(of[i], s.ID)
-			if q, ok := plan.Wanted(it.Held, s, m.Songs[s.ID], syncQ, reencode); ok {
+			// Damaged settings stop the sync, so what is on the card stays as it is, as a held item's does.
+			held := it.Held || serr != nil && m.Songs[s.ID] != nil
+			if q, ok := plan.Wanted(held, s, m.Songs[s.ID], syncQ, reencode); ok {
 				if w, seen := want[s.ID]; !seen || quality.Better(q, w) {
 					want[s.ID] = q
 				}

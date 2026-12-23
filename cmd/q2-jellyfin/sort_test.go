@@ -388,6 +388,10 @@ func TestSortNotSaved(t *testing.T) {
 	if r := d.do("setorder", "albums turned"); r.Status != q2spot.Error || r.Message != settingNotSaved {
 		t.Errorf("setorder: %+v", r)
 	}
+	seed := d.shuffleSeed("albums")
+	if r := d.do("setsort", "albums random"); r.Message != settingNotSaved || d.shuffleSeed("albums") != seed {
+		t.Errorf("setsort random: %+v, or shuffled again (N32)", r)
+	}
 	if p := d.do("sort", "albums"); p.Rows[0].Subtitle != "Name" || p.Rows[1].Subtitle != "A to Z" {
 		t.Errorf("sort page %+v", p.Rows)
 	}

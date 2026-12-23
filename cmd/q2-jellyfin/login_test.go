@@ -1122,19 +1122,23 @@ func TestHomeOnlyScope(t *testing.T) {
 // nothing more: the wait ends with the network's message and no sign-in is kept.
 func TestQuickConnectPlainHTTPOtherNetwork(t *testing.T) {
 	a := &authServer{}
-	d := privateHTTPDaemon(t, a)
-	d.login.poll = 200 * time.Millisecond
+	var d *tdaemon
+	d = privateHTTPDaemon(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/QuickConnect/Initiate" { // moved before the wait starts, so no poll can be sent at home (N6)
+			d.setNet(q2.Network{SSID: "HomeNet", Gateway: "11:22:33:44:55:66"}) // an evil twin
+		}
+		a.ServeHTTP(w, r)
+	}))
+	d.login.poll = 20 * time.Millisecond
 	d.do("menu")
 	allowPlain(t, d, "192.168.111.111:8096")
 	if r := d.do("qc"); !strings.Contains(r.Message, "123456") {
 		t.Fatalf("qc at home %+v", r)
 	}
 	t.Cleanup(d.cancelQC)
-	before := a.requests.Load()
-	d.setNet(q2.Network{SSID: "HomeNet", Gateway: "11:22:33:44:55:66"}) // an evil twin
+	before := a.requests.Load() // the address check's and the code's
 	eventually(t, "the wait to end", func() bool { return !d.qcWaiting() })
-	a.approved.Store(true)
-	time.Sleep(3 * d.login.poll)
+	d.bg.Wait()
 	if n := a.requests.Load() - before; n != 0 {
 		t.Errorf("%d requests sent off the home Wi-Fi", n)
 	}
@@ -1683,5 +1687,21 @@ func TestAddPortWithoutFieldText(t *testing.T) {
 	d.caps.FieldText = true
 	if r := d.do("setserver", "menu", "192.168.111.111"); r.Rows[1].Subtitle != "Press to add the port" || r.Rows[1].Position != "192.168.111.111" {
 		t.Fatalf("%+v", r.Rows[1])
+	}
+}
+
+// A Quick Connect wait that ends after another has started leaves the new one's code on screen (N2).
+func TestQuickConnectOldWaitEndsLate(t *testing.T) {
+	d, _ := loginDaemon(t)
+	d.login.poll = time.Hour
+	d.do("qc")
+	d.do("qc")
+	t.Cleanup(d.login.qcCancel) // the end below forgets it
+	d.endQC(1)
+	if !d.qcWaiting() {
+		t.Error("the first wait's end cleared the second's code")
+	}
+	if d.endQC(2); d.qcWaiting() {
+		t.Error("the second wait's own end left its code")
 	}
 }

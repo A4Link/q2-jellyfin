@@ -69,7 +69,7 @@ func (d *daemon) syncPage(cl *jellyfin.Client) q2spot.Reply {
 	case err != nil: // offline too: the options stay, On This Q2 needs no server
 		r := d.errRows(err)
 		again := act("check", "Check Again", "")
-		if errors.Is(err, errSettingsDamaged) { // the way out, in place of a check that would fail again
+		if errors.Is(err, errSettingsDamaged) || errors.Is(err, errSyncQuality) { // the way out, in place of a check that would fail again
 			again = restoreRow()
 		}
 		r.Rows = append(d.syncSources(), r.Rows[0], again, r.Rows[1])

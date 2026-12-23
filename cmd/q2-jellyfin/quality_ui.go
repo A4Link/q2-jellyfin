@@ -46,8 +46,8 @@ func reencodeRow(s settings) q2spot.Row {
 }
 
 // syncQualityPage lists the choices for Settings → Quality and Storage → Sync Quality.
-func syncQualityPage(s settings) q2spot.Reply {
-	return q2spot.Reply{Message: "refresh", Rows: choiceRows("setdefq", s.def())}
+func syncQualityPage(current string) q2spot.Reply {
+	return q2spot.Reply{Message: "refresh", Rows: choiceRows("setdefq", current)}
 }
 
 // streamQualityPage lists the choices for Settings → Quality and Storage → Streaming Quality.

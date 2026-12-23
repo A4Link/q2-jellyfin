@@ -70,7 +70,7 @@ func TestPlayQueuePage(t *testing.T) {
 	}
 }
 
-// A URL queue holds 100 songs before the one pressed and 400 from it on: the page lists them all
+// A URL queue holds 100 songs before the one pressed and 400 after it: the page lists them all
 // over as many replies and windows as they take, from the one pressed, the earlier ones last.
 func TestPlayQueueLong(t *testing.T) {
 	d := newTestDaemon(t, &nav{albums: 1, songsPer: 520}, "urls now", true)
@@ -320,5 +320,19 @@ func TestPlayQueueSwipeParity(t *testing.T) {
 	}
 	if off := d.do("npqueue"); !reflect.DeepEqual(on, off) || len(on.Rows) != 4 {
 		t.Fatalf("swipe on %+v, off %+v", on, off)
+	}
+}
+
+// A song twice in a list that changed since the page was drawn plays from its place nearest the
+// one pressed, so the songs that follow are the ones after it (N19).
+func TestPlayDuplicateInChangedList(t *testing.T) {
+	n := &nav{albums: 1, songsPer: 3}
+	n.order.Store([]int{0, 1, 0, 2}) // the page showed another song before these
+	d := newTestDaemon(t, n, "urls", true)
+	d.do("play", "song:al0.0 playlist:pl1 3")
+	d.queueSeq(t)
+	b, _ := os.ReadFile(filepath.Join(d.tmp, "q2-jellyfin.urls"))
+	if h, _, _ := strings.Cut(string(b), "\n"); h != "#Q2URLS/1\tstart=2" {
+		t.Errorf("%q", h)
 	}
 }

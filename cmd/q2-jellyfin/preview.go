@@ -183,7 +183,10 @@ func (d *daemon) planPreview(ctx context.Context, cl *jellyfin.Client) (plan.Pla
 	if err != nil {
 		d.log.Printf("settings: %v", err)
 		d.manifestErr()
-		return plan.Plan{}, nil, nil, errSettingsDamaged
+		if err != errSyncQuality {
+			err = errSettingsDamaged
+		}
+		return plan.Plan{}, nil, nil, err
 	}
 	resolved, names, gone, err := d.resolveItems(ctx, cl, &sel)
 	if err == nil && len(gone) > 0 { // or the account lost its music library: nothing goes then

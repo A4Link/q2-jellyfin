@@ -4,6 +4,25 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+### Changed
+
+- **An MP3 quality kept from an early version is now Opus at the same bitrate.** The app stopped offering MP3 a while ago, but still synced and streamed at one saved in `settings.json`, and an MP3 the server cut short was kept as if whole. If you still have one, the next sync replaces those songs once, as Opus.
+- **A Sync Quality typed wrong into `settings.json` no longer replaces your Opus songs with originals.** The app took one it didn't know for Original. Now Sync stops and says *Unknown Sync Quality: choose one in Quality and Storage* until you do (your other settings are kept), correct the file, or restore the defaults. Until then Report Plays to Server is off, as with any damaged settings file.
+
+### Fixed
+
+- **A song with no room on the card doesn't cost the next song its retries,** so a passing server error no longer fails that one too.
+- **Pressing a song that is in a playlist twice,** after the playlist changed on the server, goes on with the songs after the one you pressed, not after its first place.
+- **Pressing Play twice quickly** no longer leaves a song without its lyrics, or with the lyrics of a song from the queue before.
+- **A synced song whose folder and file names are too long for Q2 Pod's player** (very long names full of `}`) is streamed, rather than another song playing in its place.
+- **Settings shows Report Plays to Server as Off while the settings file is damaged.** No plays were sent then, but the row could still say On.
+- **A damaged settings file no longer invites replacing your songs.** Sync Quality shows *Unknown*, with nothing selected (it showed *Original*, selected), and Browse doesn't offer Sync Now for songs already on the Q2. Choosing a Sync Quality then no longer sets Streaming Quality to Original: it follows the one you choose.
+- **A server that sends its answer too slowly is always taken as out of reach.** Now and then an answer cut off at the time limit was taken as whole.
+- **Starting Quick Connect again** can't lose the new code as the first wait ends.
+- **Choosing Random when the setting can't be saved** no longer shuffles the list anyway.
+- **With an old API key sign-in and the Q2's clock not set yet,** a streamed song is no longer reported as played in the year 2000; that play isn't reported.
+- A queue holds 400 songs after the one you press (it held 399), and scrolling a playlist search asks the server for the playlists once, not once a page.
+
 ## [0.8.5] - 2026-12-22
 
 ### Highlights

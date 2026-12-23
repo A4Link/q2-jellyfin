@@ -3181,3 +3181,33 @@ func TestRemoveLeftoversKeepsSharedLyrics(t *testing.T) {
 		t.Errorf("a leftover's own lyrics left: %v", err)
 	}
 }
+
+// A song the card has no room for says nothing about the server: the next still gets its retries
+// (N13), also when the song before it failed for its own cause.
+func TestRetriesAfterNoRoom(t *testing.T) {
+	for _, failed := range []int{0, 1} {
+		f, r, root := setup(t)
+		big, next := want(root, "bb", "original"), want(root, "ccc", "original")
+		big.Bytes, big.Song.Size = 0, 0 // unknown, so found out as it downloads
+		const reserve = 256 << 20
+		var low atomic.Bool
+		r.Free = func() int64 { // no room once big is downloading; then there is
+			if n, _ := f.seen("bb"); n > 0 && low.CompareAndSwap(false, true) {
+				return reserve
+			}
+			return reserve + 1<<30
+		}
+		r.Reserve = func() int64 { return reserve }
+		f.once["ccc"] = 500
+		add := []plan.Want{big, next}
+		if failed > 0 {
+			f.status["a"] = 500
+			add = append([]plan.Want{want(root, "a", "original")}, add...)
+		}
+		r.Start(plan.Plan{Add: add})
+		if s := wait(t, r); s.Failed != 1+failed || s.Done != 1 || !low.Load() {
+			t.Fatalf("%d failed before: %+v", failed, s)
+		}
+		sameFile(t, next.Path, "ccc")
+	}
+}

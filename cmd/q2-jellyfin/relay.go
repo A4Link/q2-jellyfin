@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -62,12 +63,14 @@ func (d *daemon) startRelay(addr string) {
 	go d.relay.Serve(ln)
 }
 
-// serveRelay answers the firmware: 404 for anything but a song id with a quality the app knows, or
-// a cover id; 503 signed out. Of the player's headers only Range goes on, for seeking.
+// serveRelay answers the firmware: 404 for anything but a song id with a quality the app knows (an
+// MP3 one too: the Q2 may still hold a queue 0.8.5 made), or a cover id; 503 signed out.
+// Of the player's headers only Range goes on, for seeking.
 func (d *daemon) serveRelay(w http.ResponseWriter, r *http.Request) {
 	kind, id, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	q := r.URL.Query().Get("q")
-	song := kind == "song" && quality.Normal(q) == q
+	c, kbps := quality.Parse(q)
+	song := kind == "song" && (q == quality.Original || c != "" && c+"-"+strconv.Itoa(kbps) == q)
 	if r.Method != "GET" && r.Method != "HEAD" || !itemID(id) || !song && kind != "cover" {
 		http.NotFound(w, r)
 		return

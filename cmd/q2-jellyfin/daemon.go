@@ -476,6 +476,11 @@ func (d *daemon) settings() settings {
 	return s
 }
 
+// errSyncQuality is a Sync Quality the app doesn't know, typed into settings.json by hand. Taken as
+// Original, the next sync would replace every Opus song, so the file counts as damaged; the other
+// settings are still read. (An unknown Streaming Quality replaces nothing: it streams at Original.)
+var errSyncQuality = errors.New("Unknown Sync Quality: choose one in Quality and Storage")
+
 // settingsErr is settings and why settings.json can't be read. A Windows editor's UTF-8 BOM reads
 // as the file without it (review A5-P1-1).
 func (d *daemon) settingsErr() (settings, error) {
@@ -487,6 +492,9 @@ func (d *daemon) settingsErr() (settings, error) {
 	if err == nil {
 		err = json.Unmarshal(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}), &s)
 	}
+	if err == nil && !quality.Known(s.DefaultQuality) {
+		err = errSyncQuality
+	}
 	return s, err
 }
 
@@ -494,6 +502,15 @@ func (d *daemon) settingsErr() (settings, error) {
 // Only Restore Default Settings or a Sync Quality writes the file again: any other press would save
 // the defaults over it, and the next sync would replace every Opus song at Original (review A5-P2-2).
 const settingsDamaged = "Settings file is damaged: restore it in Settings"
+
+// damagedMsg is what a refused press says for settingsErr's err: a Sync Quality chosen puts an
+// unknown one right and keeps the other settings, which a restore would reset.
+func damagedMsg(err error) string {
+	if err == errSyncQuality {
+		return err.Error()
+	}
+	return settingsDamaged
+}
 
 // errSettingsDamaged is the Sync preview's error then, so its page offers the restore.
 var errSettingsDamaged = errors.New(settingsDamaged)

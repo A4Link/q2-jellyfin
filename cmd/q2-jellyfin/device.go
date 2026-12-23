@@ -603,30 +603,38 @@ func (d *daemon) settingsOp(op, arg string) q2spot.Reply {
 	if serr != nil { // a press would save the defaults over it: only a Sync Quality writes it again
 		switch op {
 		case "setstreamq", "reencode", "keepfree", "swipe", "reportplays":
-			return q2spot.Fail(q2spot.Error, settingsDamaged)
+			return q2spot.Fail(q2spot.Error, damagedMsg(serr))
 		case "setdefq":
-			s = freshSettings() // a fresh file
+			if serr != errSyncQuality { // that one is put right by this press, the rest kept
+				s = freshSettings() // a fresh file
+			}
 		}
 	}
 	switch op {
 	case "restoresettings":
 		return d.restoreSettings()
 	case "defq":
-		return syncQualityPage(s)
+		current := s.def()
+		if serr != nil { // none is in force: Original marked would invite a press that replaces the songs
+			current = ""
+		}
+		return syncQualityPage(current)
 	case "streamq":
 		return streamQualityPage(s)
 	case "setdefq": // every synced song's: the next sync brings those at another quality again
 		if serr == nil && quality.Normal(arg) == s.def() { // as it is: a sync under way goes on
 			return q2spot.Reply{Message: "Sync Quality: " + quality.Name(s.def())}
 		}
-		s.StreamQuality = s.stream() // "" followed Sync Quality: it keeps the value it had
+		if serr == nil { // else "" follows the one chosen here: a damaged file gave no value to keep
+			s.StreamQuality = s.stream() // "" followed the old one: it keeps the value it had
+		}
 		s.DefaultQuality = quality.Normal(arg)
 		if d.saveSettings(s) != nil {
 			return q2spot.Fail(q2spot.Error, settingNotSaved)
 		}
 		d.changed()
 		reset := ""
-		if serr != nil { // the others couldn't be read: they are the defaults now (review A5-P3-3)
+		if serr != nil && serr != errSyncQuality { // the others couldn't be read: they are the defaults now (review A5-P3-3)
 			reset = " · other settings were reset"
 		}
 		// a sync under way goes on at the new quality
@@ -672,7 +680,11 @@ func (d *daemon) settingsOp(op, arg string) q2spot.Reply {
 	case "reportplays":
 		return d.toggleReports(s)
 	case "storage": // Quality and Storage: what is synced, streamed and kept on the card
-		rows := []q2spot.Row{list("defq", "Sync Quality: "+quality.Name(s.def()), "For every synced song", ""),
+		name := quality.Name(s.def())
+		if serr != nil {
+			name = "Unknown"
+		}
+		rows := []q2spot.Row{list("defq", "Sync Quality: "+name, "For every synced song", ""),
 			list("streamq", "Streaming Quality: "+quality.Name(s.stream()), "For songs streamed", ""),
 			reencodeRow(s),
 			{Kind: "action", URI: "keepfree", Title: "Space to Keep Free: " + keepFreeName(s.KeepFree), Subtitle: "A sync pauses before the card has less"}}
@@ -697,6 +709,7 @@ func (d *daemon) settingsOp(op, arg string) q2spot.Reply {
 	}
 	if serr != nil { // the way out, first: every setting below reads as its default (C27 follow-up)
 		syncRows = append([]q2spot.Row{info("Settings file is damaged"), restoreRow()}, syncRows...)
+		s.ReportPlays = "off" // no plays are sent meanwhile (reportsOn)
 	}
 	return q2spot.Reply{Rows: append(syncRows, []q2spot.Row{list("storage", "Quality and Storage", "", ""),
 		d.swipeRow(s),

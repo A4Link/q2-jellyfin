@@ -115,7 +115,7 @@ func (d *daemon) sortOp(op, arg string) q2spot.Reply {
 	defer settingsMu.Unlock()
 	s, serr := d.settingsErr()
 	if serr != nil && (op == "setsort" || op == "setorder") { // it would save the defaults over it
-		return q2spot.Fail(q2spot.Error, settingsDamaged)
+		return q2spot.Fail(q2spot.Error, damagedMsg(serr))
 	}
 	o, c := s.sortOf(name)
 	save := func(o listSort) q2spot.Reply {
@@ -149,14 +149,15 @@ func (d *daemon) sortOp(op, arg string) q2spot.Reply {
 	case "setsort":
 		for _, x := range sortChoice[name] {
 			if x.key == choice {
-				if x == byRandom {
-					d.reshuffle(name) // chosen again or not: a new shuffle, of a fresh list
+				var r q2spot.Reply
+				if x != c { // the current one again changes nothing: its Order is kept
+					r = save(listSort{By: x.key}) // a new Sort By starts in its natural direction
+				}
+				if x == byRandom && r.Status == "" { // chosen again or not: a new shuffle, of a fresh list
+					d.reshuffle(name)
 					d.dropLists(name)
 				}
-				if x != c { // the current one again changes nothing: its Order is kept
-					return save(listSort{By: x.key}) // a new Sort By starts in its natural direction
-				}
-				return q2spot.Reply{}
+				return r
 			}
 		}
 		return q2spot.Fail(q2spot.Bad, "Bad request")

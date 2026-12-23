@@ -507,3 +507,99 @@ func TestRestoreOverDirectoryBad(t *testing.T) {
 		t.Errorf("settings.json.bad: %q", b)
 	}
 }
+
+// A Sync Quality the app doesn't know, typed into settings.json, stops the sync preview, which would
+// plan every Opus song at Original; a Sync Quality chosen on the Q2 puts it right and keeps the
+// other settings. An unknown Streaming Quality, or an earlier version's MP3, stops nothing (N23, N12).
+func TestUnknownSyncQuality(t *testing.T) {
+	d := newTestDaemon(t, &nav{albums: 1, songsPer: 2}, "", true)
+	d.saveSettings(settings{DefaultQuality: "opus-128"})
+	d.do("toggle", "album:al0")
+	d.preview(t)
+	d.do("start")
+	eventually(t, "the sync to finish", func() bool { return d.runner.Snapshot().State == "done" })
+	f := filepath.Join(d.dir, "settings.json")
+	preview := func(json string) string {
+		os.WriteFile(f, []byte(json), 0o644)
+		d.do("check")
+		return strings.Join(titles(q2spot.Reply{Rows: afterOptions(d.preview(t))}), "|")
+	}
+	if got := preview(`{"defaultQuality":"opus-128","streamQuality":"opus-999"}`); got != "Everything is up to date" {
+		t.Errorf("unknown Streaming Quality: preview %q", got)
+	}
+	if got := preview(`{"defaultQuality":"mp3-128"}`); got != "Everything is up to date" { // Opus 128 now
+		t.Errorf("mp3-128: preview %q", got)
+	}
+	if got := preview(`{"defaultQuality":"opus-999","streamQuality":"opus-96","keepFree":"1G","reencode":"on"}`); got != errSyncQuality.Error()+"|Restore Default Settings|Details" {
+		t.Fatalf("unknown Sync Quality: preview %q", got)
+	}
+	for _, p := range [][]string{{"swipe"}, {"setsort", "albums added"}} {
+		if r := d.do(p[0], p[1:]...); r.Message != errSyncQuality.Error() {
+			t.Errorf("%v: %q", p, r.Message)
+		}
+	}
+	if m := d.do("setdefq", "opus-128").Message; m != "Sync Quality: Opus 128 kbps" {
+		t.Errorf("setdefq: %q", m)
+	}
+	s, err := d.settingsErr()
+	if err != nil || s.DefaultQuality != "opus-128" || s.StreamQuality != "opus-96" || s.KeepFree != "1G" || !s.reencode() || !d.reportsOn() {
+		t.Errorf("after Sync Quality: %+v, %v", s, err)
+	}
+	// no Streaming Quality chosen: it follows the Sync Quality put right, not the unknown one's Original
+	preview(`{"defaultQuality":"opus-l28"}`)
+	d.do("setdefq", "opus-128")
+	if s := d.settings(); s.StreamQuality != "" || s.stream() != "opus-128" {
+		t.Errorf("Streaming Quality after Sync Quality: %+v", s)
+	}
+}
+
+// While settings.json is damaged no plays are sent, and Settings says so, even where the file
+// itself reads On.
+func TestDamagedSettingsReportRow(t *testing.T) {
+	for _, js := range []string{`{"defaultQuality":"opus-999"}`, `{"defaultQuality":"opus-1`} {
+		d := newTestDaemon(t, &nav{}, "", true)
+		os.WriteFile(filepath.Join(d.dir, "settings.json"), []byte(js), 0o644)
+		if got := titles(d.do("settings")); d.reportsOn() || !slices.Contains(got, "Report Plays to Server: Off") {
+			t.Errorf("%s: %q", js, got)
+		}
+	}
+}
+
+// While settings.json is damaged Sync Quality is shown as Unknown, no choice marked: Original isn't
+// in force, and pressing it would replace the Opus songs. One chosen is Streaming Quality's too.
+func TestUnknownSyncQualityShown(t *testing.T) {
+	for _, js := range []string{`{"defaultQuality":"opus-l28"}`, `{"defaultQuality":"opus-1`, `{"defaultQuality":128}`} {
+		d := newTestDaemon(t, &nav{}, "", true)
+		os.WriteFile(filepath.Join(d.dir, "settings.json"), []byte(js), 0o644)
+		if got := titles(d.do("storage")); got[0] != "Sync Quality: Unknown" {
+			t.Errorf("%s: %q", js, got)
+		}
+		for _, r := range d.do("defq").Rows {
+			if r.Subtitle != "" {
+				t.Errorf("%s: %s: %s", js, r.Title, r.Subtitle)
+			}
+		}
+		d.do("setdefq", "opus-128")
+		if got := titles(d.do("storage")); got[0] != "Sync Quality: Opus 128 kbps" || got[1] != "Streaming Quality: Opus 128 kbps" {
+			t.Errorf("%s: %q", js, got)
+		}
+	}
+}
+
+// While settings.json is damaged, which stops the sync, Browse doesn't offer it for the songs on
+// the card, as it would at Original.
+func TestDamagedSettingsBrowse(t *testing.T) {
+	for _, js := range []string{`{"defaultQuality":"opus-l28"}`, `{"defaultQuality":"opus-1`} {
+		d := newTestDaemon(t, &nav{albums: 1, songsPer: 2}, "", true)
+		d.saveSettings(settings{DefaultQuality: "opus-128"})
+		d.do("toggle", "album:al0")
+		d.preview(t)
+		d.do("start")
+		eventually(t, "the sync to finish", func() bool { return d.runner.Snapshot().State == "done" })
+		os.WriteFile(filepath.Join(d.dir, "settings.json"), []byte(js), 0o644)
+		r := d.do("albums")
+		if row, _ := find(r, "Album 000"); row.Subtitle != "Artist · On Q2" || slices.Contains(titles(r), "Sync Now") {
+			t.Errorf("%s: %q, rows %q", js, row.Subtitle, titles(r))
+		}
+	}
+}

@@ -144,3 +144,23 @@ func TestSectionsForFirmware(t *testing.T) {
 		}
 	}
 }
+
+// A playlist search's later pages reuse the first's list; a new search asks again (N31).
+func TestPlaylistSearchAsksOnce(t *testing.T) {
+	n := &nav{albums: 1, songsPer: 1, playlists: 130}
+	d := newTestDaemon(t, n, "", true)
+	d.do("playlists")
+	r := d.do("search", "mix")
+	got := titles(r)
+	before := n.playlistLists.Load()
+	for r.Cursor != "" {
+		r = d.do("search", "mix", r.Cursor)
+		got = append(got, titles(r)...)
+	}
+	if len(got) != 130 || n.playlistLists.Load() != before {
+		t.Errorf("%d playlists, %d requests for the later pages", len(got), n.playlistLists.Load()-before)
+	}
+	if d.do("search", "mix"); n.playlistLists.Load() == before {
+		t.Error("a new search asked nothing")
+	}
+}
