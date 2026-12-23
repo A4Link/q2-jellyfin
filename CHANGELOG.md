@@ -4,6 +4,8 @@ All notable changes for users of q2-jellyfin. Format: [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-23
+
 ### Highlights
 
 - **A mistake in `settings.json`, or a damaged one, no longer leads to your Opus songs being replaced with originals.** Sync stops and says what is wrong, and choosing a Sync Quality on the Q2 puts a mistyped one right, keeping your other settings.
@@ -366,7 +368,8 @@ Plays and hearts
 - q2-subsonic's phone sign-in page (a port on the Wi-Fi with a QR code and PIN): the app opens no port; everything is typed on the Q2.
 - q2-subsonic's one-time `Navidrome/` folder migration: this app never touches another app's files.
 
-[Unreleased]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.5...HEAD
+[Unreleased]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.6...HEAD
+[0.8.6]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.5...q2-v0.8.6
 [0.8.5]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.4...q2-v0.8.5
 [0.8.4]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.3...q2-v0.8.4
 [0.8.3]: https://github.com/A4Link/q2-jellyfin/compare/q2-v0.8.2...q2-v0.8.3
