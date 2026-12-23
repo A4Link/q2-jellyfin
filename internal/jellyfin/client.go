@@ -291,6 +291,9 @@ func (c *Client) call(ctx context.Context, method, p string, q url.Values, in, o
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err == nil {
+		err = ctx.Err() // an answer cut at the limit can end as if whole
+	}
 	if err != nil {
 		var ae *APIError
 		if errors.As(err, &ae) {

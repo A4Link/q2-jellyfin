@@ -102,6 +102,7 @@ type login struct {
 
 	qcCode   string             // the Quick Connect code on screen, "" when none is waiting
 	qcCancel context.CancelFunc // ends the poll
+	qcSeq    int                // the wait qcCode is of
 	poll     time.Duration      // qcPoll unless a test sets it
 }
 
@@ -465,12 +466,17 @@ func (d *daemon) startQC() q2spot.Reply {
 	pctx, pcancel := context.WithTimeout(context.Background(), qcTimeout)
 	d.login.mu.Lock()
 	d.login.qcCode, d.login.qcCancel, d.login.msg = code, pcancel, ""
+	d.login.qcSeq++
+	seq := d.login.qcSeq
 	poll := d.login.poll
 	d.login.mu.Unlock()
 	if poll == 0 {
 		poll = qcPoll
 	}
-	d.spawn(func() { d.pollQC(pctx, cl, server, secret, poll) })
+	d.spawn(func() {
+		defer d.endQC(seq)
+		d.pollQC(pctx, cl, server, secret, poll)
+	})
 	return q2spot.Reply{Message: "Approve code " + code + " in a Jellyfin app"}
 }
 
@@ -487,7 +493,6 @@ func (d *daemon) qcHome(server string) error {
 func (d *daemon) pollQC(ctx context.Context, cl *jellyfin.Client, server, secret string, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
-	defer d.endQC()
 	for {
 		select {
 		case <-ctx.Done():
@@ -531,9 +536,12 @@ func (d *daemon) pollQC(ctx context.Context, cl *jellyfin.Client, server, secret
 	}
 }
 
-func (d *daemon) endQC() {
+// endQC ends wait seq. One ending after another has started leaves the new one's code.
+func (d *daemon) endQC(seq int) {
 	d.login.mu.Lock()
-	d.login.qcCode, d.login.qcCancel = "", nil
+	if d.login.qcSeq == seq {
+		d.login.qcCode, d.login.qcCancel = "", nil
+	}
 	d.login.mu.Unlock()
 }
 

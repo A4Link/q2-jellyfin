@@ -92,6 +92,7 @@ func TestRelaySong(t *testing.T) {
 	for _, c := range []struct{ path, want string }{
 		{"/song/0123abcd-ef?q=opus-128", cl.PlayURL("0123abcd-ef", "opus-128")},
 		{"/song/0123abcd?q=original", cl.PlayURL("0123abcd", "original")},
+		{"/song/0123abcd?q=mp3-128", cl.PlayURL("0123abcd", "mp3-128")}, // queued by 0.8.5, the app updated since
 		{"/cover/beef", cl.ThumbURL("beef", 320)},
 	} {
 		req, _ := http.NewRequest("GET", front+c.path, nil)

@@ -3,7 +3,8 @@
 // of Bitrates.
 //
 // A quality is a string, kept in selection.json, settings.json and the manifest:
-// "original", "opus-<kbps>", or "mp3-<kbps>", which an earlier version kept for old firmware.
+// "original", "opus-<kbps>", or "mp3-<kbps>", which an earlier version kept for old firmware: a
+// song synced then may still be one, but none is made now (Normal).
 package quality
 
 import (
@@ -45,13 +46,20 @@ func Parse(q string) (codec string, kbps int) {
 	return c, k
 }
 
-// Normal is q as a known quality: Original for anything unknown.
+// Normal is q as a quality to sync or stream at: Original for anything unknown, and Opus for an
+// earlier version's MP3, whose transcode cut short can't be told from a whole one (syncer.OggCut).
 func Normal(q string) string {
 	c, k := Parse(q)
 	if c == "" {
 		return Original
 	}
-	return c + "-" + strconv.Itoa(k)
+	return Opus(k)
+}
+
+// Known reports whether q is a quality any version saves, or "" for none chosen.
+func Known(q string) bool {
+	c, _ := Parse(q)
+	return c != "" || q == "" || q == Original
 }
 
 func IsOriginal(q string) bool { c, _ := Parse(q); return c == "" }

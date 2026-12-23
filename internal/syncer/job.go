@@ -129,7 +129,8 @@ func (j *job) space(w plan.Want) error {
 		}
 	}
 	// a replace that shrinks its song frees more than it takes once the next save drops the old
-	// file: the card goes under the reserve by at most this one song
+	// file: the card goes under the reserve by about this one song
+	// (w.Bytes is an estimate for a transcode: each that comes out bigger takes a little more)
 	if e := j.m.Songs[w.Song.ID]; e != nil && e.Size > w.Bytes && left >= w.Bytes {
 		return nil
 	}
@@ -343,6 +344,8 @@ func (j *job) downloads() error {
 				switch stop := StopReason(err); {
 				case errors.Is(stop, ErrRefused): // the server's answer for the account: at once
 					return stop
+				case errors.Is(err, ErrSpaceLow): // the song's size, not the server: the next gets its tries
+					streak, once = 0, false
 				case stop == nil:
 					streak, once = 0, true
 				default: // a connection or the card can come back: two songs in a row

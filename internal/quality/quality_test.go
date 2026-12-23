@@ -25,6 +25,15 @@ func TestParseAndNames(t *testing.T) {
 	if Normal("weird") != Original || Normal("opus-96") != "opus-96" {
 		t.Fatal("Normal")
 	}
+	if Normal("mp3-320") != "opus-320" { // an earlier version's setting (N12)
+		t.Errorf("mp3-320 is %q", Normal("mp3-320"))
+	}
+	for q, want := range map[string]bool{"": true, Original: true, "opus-128": true, "mp3-320": true,
+		"opus-999": false, "Opus-128": false, "opus": false, "flac": false} {
+		if Known(q) != want {
+			t.Errorf("Known(%q) is %v", q, !want)
+		}
+	}
 	if Bitrate("opus-224") != 224000 || Bitrate(Original) != 0 || Ext("opus-64") != "opus" || Ext(Original) != "" {
 		t.Fatal("Bitrate/Ext")
 	}

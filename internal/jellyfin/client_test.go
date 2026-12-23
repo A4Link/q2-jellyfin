@@ -1941,6 +1941,30 @@ func TestCallLimitCutsDrip(t *testing.T) {
 	}
 }
 
+// cutBody ends as if whole once its request's limit passes.
+type cutBody struct{ ctx context.Context }
+
+func (b cutBody) Read([]byte) (int, error) { <-b.ctx.Done(); return 0, io.EOF }
+
+type cutTransport struct{}
+
+func (cutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(cutBody{r.Context()})}, nil
+}
+
+// An answer cut at the request's limit that ends as if whole is still an error.
+func TestCallLimitCutNotWhole(t *testing.T) {
+	old := callTimeout
+	callTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { callTimeout = old })
+	_, srv := newFake(t, nil)
+	c := signedIn(t, srv)
+	c.hc.Transport = cutTransport{}
+	if err := c.Ping(context.Background()); err == nil {
+		t.Fatal("a cut answer was taken as whole")
+	}
+}
+
 // peakHeap runs f while sampling the heap, and returns the most in use above where it started.
 func peakHeap(f func()) uint64 {
 	runtime.GC()

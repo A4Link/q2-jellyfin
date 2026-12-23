@@ -435,7 +435,8 @@ func (d *daemon) search(ctx context.Context, cl *jellyfin.Client, term, cursor s
 	in := d.searchIn
 	d.mu.Unlock()
 	if in == "playlists" { // the music playlists whose name holds the term
-		pls, err := cl.Playlists(ctx, "name", false)
+		// Kept for listFor, as the searches below: a later page reuses the first's answer.
+		pls, err := cachedList(d, cl, "search playlists", cursor == "", func() ([]jellyfin.Playlist, error) { return cl.Playlists(ctx, "name", false) })
 		if err != nil {
 			return d.listErr(err, cursor)
 		}

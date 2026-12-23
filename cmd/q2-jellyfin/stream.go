@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -31,6 +32,7 @@ type streamer struct {
 	hearts func() map[string]bool
 
 	lyricsGen atomic.Int64 // the URL queue whose lyrics are being fetched (stream_urls.go)
+	lyricsMu  sync.Mutex   // held to write a lyrics file, and to move on from a queue's
 	queueGen  atomic.Int64 // play queues saved (playqueue.go)
 
 	mu sync.Mutex // one start or stop at a time
@@ -60,11 +62,11 @@ func (s *streamer) stop() {
 	os.Remove(s.urlsFile())
 }
 
-// synced reports whether e's file can play from the card: it is there, and no sync is about to
-// move or remove it (M24). (The firmware passes over only a real ".." segment, which a Clean path
-// has none of, so an ellipsis in a name plays: I19.)
+// synced reports whether e's file can play from the card: it is there, no sync is about to move or
+// remove it (M24), and its path isn't too long for the firmware (N15). (The firmware passes over
+// only a real ".." segment, which a Clean path has none of, so an ellipsis in a name plays: I19.)
 func (s *streamer) synced(e *library.Entry) bool {
-	return e != nil && exists(e.Path) && !s.moving(e.ID)
+	return e != nil && len(e.Path)+4*strings.Count(e.Path, "}") < urlsPath && exists(e.Path) && !s.moving(e.ID)
 }
 
 // start replaces whatever plays with songs, playing from index from.

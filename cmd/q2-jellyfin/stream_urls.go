@@ -36,8 +36,9 @@ import (
 
 const (
 	urlsBefore = 100       // songs kept in the queue before the one started
-	urlsAfter  = 400       // and from it on
+	urlsAfter  = 400       // and after it
 	urlsMax    = 256 << 10 // the most of the file Q2 Pod reads (tidal.c AU_MAX); a line cut there is dropped
+	urlsPath   = 1024      // a path this long, each } counted as 5, is dropped too (tidal.c AU_PATH)
 )
 
 // urlField is s as one field, cut to 1,000 bytes: a song's line then always fits in urlsMax. Control
@@ -53,7 +54,7 @@ func urlField(s string) string {
 // by line, "" for one queued from the card (Q2 Pod's log has those). It fits in urlsMax: the song
 // started and those after it first, then the ones before it as room allows.
 func (s *streamer) urlsQueue(songs []jellyfin.Song, from int) (b []byte, lo, hi int, ids []string) {
-	lo, hi = max(0, from-urlsBefore), min(len(songs), from+urlsAfter)
+	lo, hi = max(0, from-urlsBefore), min(len(songs), from+1+urlsAfter)
 	q, re := quality.Normal(s.quality()), s.reencode() // once: it reads settings.json
 	m := s.manifest()
 	var hearts map[string]bool
@@ -143,8 +144,10 @@ func (s *streamer) startURLs(songs []jellyfin.Song, from int) {
 // order from it, until another queue starts. A song further on has none unless a later Play
 // reaches it.
 func (s *streamer) urlsLyrics(songs []jellyfin.Song, first int, dir string) {
+	s.lyricsMu.Lock()
 	gen := s.lyricsGen.Add(1)
 	clearLyricLines(dir) // the last queue's lines; songs' lyrics stay, by id, for the next Play (audit B1)
+	s.lyricsMu.Unlock()
 	ls, ok := s.src.(syncer.LyricsSource)
 	if !ok {
 		return
@@ -161,6 +164,8 @@ func (s *streamer) urlsLyrics(songs []jellyfin.Song, first int, dir string) {
 		line := filepath.Join(dir, strconv.Itoa(i)+".lrc")
 		if e := m.Songs[songs[i].ID]; s.synced(e) {
 			if b, err := os.ReadFile(library.LyricsPath(e.Path)); err == nil {
+				s.lyricsMu.Lock()
+				defer s.lyricsMu.Unlock()
 				if s.lyricsGen.Load() == gen {
 					q2.WriteFile(line, b)
 				}
@@ -176,7 +181,9 @@ func (s *streamer) urlsLyrics(songs []jellyfin.Song, first int, dir string) {
 			defer cancel()
 			text, err := ls.Lyrics(ctx, songs[i].ID)
 			if err == nil && text != "" {
+				s.lyricsMu.Lock() // an old queue's fetch may keep the same song's
 				err = q2.WriteFile(kept, []byte(text))
+				s.lyricsMu.Unlock()
 			}
 			if err != nil {
 				s.logf("stream: lyrics %s: %v", songs[i].ID, err)
@@ -187,6 +194,8 @@ func (s *streamer) urlsLyrics(songs []jellyfin.Song, first int, dir string) {
 				return false
 			}
 		}
+		s.lyricsMu.Lock()
+		defer s.lyricsMu.Unlock()
 		if s.lyricsGen.Load() == gen { // not a line of a newer queue
 			linkArt(kept, line)
 		}

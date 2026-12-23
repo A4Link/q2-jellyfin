@@ -517,7 +517,7 @@ func (d *daemon) liveStart(id string, at time.Time, mark bool) {
 		d.notePlays(func(m *playsMark) { m.Live = append(m.Live, liveMark{id, at.Unix()}) })
 	}
 	cl := d.client()
-	if cl == nil {
+	if cl == nil || !dated && cl.KeyAuth() { // with a server key the Q2's clock dates the play (PlaybackStarted)
 		return
 	}
 	sent := clock().Unix()

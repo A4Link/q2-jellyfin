@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -495,5 +496,163 @@ func TestURLQueueSyncedMeanwhile(t *testing.T) {
 		if now && !slices.Equal(ids, []string{"s0", "s1"}) || !now && !slices.Equal(started, []string{"s1"}) {
 			t.Errorf("now %v: ids %q, started %q", now, ids, started)
 		}
+	}
+}
+
+// Q2 Pod drops a line whose path is 1,024 bytes or more, each } counted as 5, and would play the
+// song after the one pressed: such a synced song is streamed instead (N15).
+func TestURLQueuePathTooLongForFirmware(t *testing.T) {
+	e := newEnv(t, fw.Caps{URLs: true})
+	e.s.src = urlSrc{e.src}
+	paths := map[string]string{"s0": strings.Repeat("}", 100) + "/a.flac", "s1": strings.Repeat("}", 110) + "/" + strings.Repeat("}", 110) + ".flac"}
+	for id, p := range paths {
+		p = filepath.Join(e.root, "Jellyfin", p)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.man.Songs[id] = &library.Entry{ID: id, Path: p}
+	}
+	e.s.start(songs(2, "flac"), 1)
+	lines := e.urlsFile(t)
+	if !strings.HasPrefix(lines[1], e.root) || !strings.HasPrefix(lines[2], "http://127.0.0.1:2317/song/s1?") {
+		t.Errorf("%q", lines)
+	}
+}
+
+// The longest path Q2 Pod takes is 1,023 bytes, each } counted as 5; one more is streamed (N15).
+func TestURLQueuePathLimit(t *testing.T) {
+	for _, n := range []int{1023, 1024} {
+		e := newEnv(t, fw.Caps{URLs: true})
+		e.s.src = urlSrc{e.src}
+		dir := filepath.Join(e.root, "Jellyfin", strings.Repeat("}", 100)) // 400 bytes more than its length
+		for n-400-len(dir) > 201 {
+			dir = filepath.Join(dir, strings.Repeat("a", 100))
+		}
+		p := filepath.Join(dir, strings.Repeat("b", n-400-len(dir)-len("/.flac"))+".flac")
+		os.MkdirAll(dir, 0o755)
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.man.Songs["s0"] = &library.Entry{ID: "s0", Path: p}
+		e.s.start(songs(1, "flac"), 0)
+		if card := strings.HasPrefix(e.urlsFile(t)[1], e.root); card != (n == 1023) {
+			t.Errorf("%d bytes: from the card %v", n, card)
+		}
+	}
+}
+
+// A long list's queue holds 100 songs before the one pressed and 400 after it (N16).
+func TestURLQueueWindow(t *testing.T) {
+	e := newEnv(t, fw.Caps{URLs: true})
+	e.s.src = urlSrc{e.src}
+	e.s.start(songs(1000, "flac"), 500)
+	lines := e.urlsFile(t)
+	if n := len(lines) - 1; n != 501 || !strings.HasPrefix(lines[n], "http://127.0.0.1:2317/song/s900?") {
+		t.Errorf("%d songs, the last %q", n, lines[n])
+	}
+}
+
+// Two Plays whose fetches of the same song's lyrics end at once: the queue playing has them (N17).
+func TestURLQueueLyricsTwoPlaysAtOnce(t *testing.T) {
+	for i := 0; i < 150; i++ {
+		e := newEnv(t, fw.Caps{URLs: true})
+		gate := make(chan struct{})
+		src := &gatedLyrics{urlSrc: urlSrc{e.src}, gates: map[string]chan struct{}{"both": gate, "old": gate}}
+		e.s.src = src
+		q := func(ids ...string) []jellyfin.Song {
+			var out []jellyfin.Song
+			for _, id := range ids {
+				out = append(out, jellyfin.Song{ID: id, Title: id, Suffix: "flac", HasLyrics: true})
+			}
+			return out
+		}
+		e.s.start(q("a", "both"), 0)
+		eventually(t, "the first queue's fetch", func() bool { return slices.Contains(src.askedNow(), "both") })
+		e.s.start(q("b", "both"), 0)
+		eventually(t, "the second queue's fetch", func() bool { return len(src.askedNow()) == 4 })
+		close(gate)
+		line := filepath.Join(lyricsDirOf(e), "1.lrc")
+		eventually(t, "the queue's lyrics", func() bool { b, _ := os.ReadFile(line); return string(b) == "[00:01.00]both" })
+	}
+}
+
+// A Play as an older queue's lyrics fetch ends has no line of that queue's (N18).
+func TestURLQueueLyricsNotTheOldQueues(t *testing.T) {
+	for i := 0; i < 150; i++ {
+		e := newEnv(t, fw.Caps{URLs: true})
+		gate := make(chan struct{})
+		src := &gatedLyrics{urlSrc: urlSrc{e.src}, gates: map[string]chan struct{}{"s1": gate}}
+		e.s.src = src
+		e.s.start(lyricSongs("s", 2), 0)
+		eventually(t, "the old queue's fetch", func() bool { return len(src.askedNow()) == 2 })
+		none := lyricSongs("n", 2)
+		none[0].HasLyrics, none[1].HasLyrics = false, false
+		go close(gate)
+		time.Sleep(time.Duration(i) * time.Microsecond)
+		e.s.start(none, 0)
+		eventually(t, "the old fetch's end", func() bool { return exists(keptLyrics(lyricsDirOf(e), "s1")) })
+		time.Sleep(time.Millisecond)
+		if n := lyricLines(lyricsDirOf(e)); n != 0 {
+			t.Fatalf("round %d: %d of the old queue's lines in the new one", i, n)
+		}
+	}
+}
+
+// Nor has it a line of an older queue's from the card: here the older queue is at its synced
+// song's lyrics as the new one starts (N18).
+func TestURLQueueCardLyricsNotTheOldQueues(t *testing.T) {
+	e := newEnv(t, fw.Caps{URLs: true})
+	e.s.src = &gatedLyrics{urlSrc: urlSrc{e.src}}
+	p := filepath.Join(e.root, "Jellyfin", "s1.flac")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, []byte("x"), 0o644)
+	os.WriteFile(library.LyricsPath(p), []byte("[00:01.00]card"), 0o644)
+	e.man.Songs["s1"] = &library.Entry{ID: "s1", Path: p}
+	var asked atomic.Int32
+	gate := make(chan struct{})
+	e.s.moving = func(string) bool {
+		if asked.Add(1) == 2 { // first as the queue is written, then for its lyrics
+			<-gate
+		}
+		return false
+	}
+	old := lyricSongs("s", 2)
+	old[0].HasLyrics = false // the only line is the card's
+	e.s.start(old, 0)
+	eventually(t, "the old queue's lyrics", func() bool { return asked.Load() == 2 })
+	line := func() bool { return lyricLines(lyricsDirOf(e)) != 0 }
+	e.s.lyricsMu.Lock() // as the new queue has it while it starts
+	close(gate)
+	neverWithin(t, "a line written as a new queue starts", 100*time.Millisecond, line)
+	e.s.lyricsGen.Add(1)
+	e.s.lyricsMu.Unlock()
+	neverWithin(t, "a line of the old queue's in the new one", 100*time.Millisecond, line)
+}
+
+// A synced song whose path is too long for the firmware is streamed (N15), so without Wi-Fi a
+// press says so and queues nothing.
+func TestLongPathNoWiFi(t *testing.T) {
+	d := newTestDaemon(t, &nav{albums: 1, songsPer: 2}, "urls", true)
+	d.do("toggle", "album:al0")
+	d.syncOK(t)
+	m := d.manifest()
+	e := m.Songs["al0.0"]
+	p := filepath.Join(d.card, "Jellyfin", strings.Repeat("}", 110), strings.Repeat("}", 110), "01.flac")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.Rename(e.Path, p); err != nil {
+		t.Fatal(err)
+	}
+	e.Path = p
+	if err := m.Save(filepath.Join(d.dir, "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := find(d.do("album", "album:al0"), "Song 0")
+	d.localIP = func() string { return "" }
+	d.wifiOff = func() bool { return true }
+	r := d.do(row.URI, row.Context)
+	d.bg.Wait()
+	if r.Message != "Network Disconnected" || exists(filepath.Join(d.tmp, "q2-jellyfin.urls")) {
+		t.Errorf("reply %q %q", r.Status, r.Message)
 	}
 }

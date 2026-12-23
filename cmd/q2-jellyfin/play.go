@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -40,7 +39,13 @@ func (d *daemon) play(ctx context.Context, cl *jellyfin.Client, arg string) q2sp
 		}
 	}
 	if pressed != "" && (i < 0 || i >= len(songs) || songs[i].ID != pressed) {
-		if i = slices.IndexFunc(songs, func(s jellyfin.Song) bool { return s.ID == pressed }); i < 0 {
+		at := -1 // the nearest: a song in the list twice goes on from the one pressed
+		for j, s := range songs {
+			if s.ID == pressed && (at < 0 || max(j-i, i-j) < max(at-i, i-at)) {
+				at = j
+			}
+		}
+		if i = at; i < 0 {
 			return q2spot.Fail(q2spot.Unavailable, "The list has changed")
 		}
 	}

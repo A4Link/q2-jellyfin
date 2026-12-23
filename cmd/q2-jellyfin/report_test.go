@@ -1049,3 +1049,28 @@ func TestReportsOutboxUnwritable(t *testing.T) {
 		t.Fatalf("reported %q, outbox %+v", got, d.outbox())
 	}
 }
+
+// With an old API key sign-in the Q2's clock dates a live play, so an unset one sends none: it
+// would be the song's last play, in 2000 (N27).
+func TestKeyPlayClockUnset(t *testing.T) {
+	n := &nav{}
+	d := newTestDaemon(t, n, "", true)
+	_, ss := reportSongs(d.card)
+	c, _ := creds.Load(d.dir)
+	c.Kind = jellyfin.KindAPIKey
+	if err := d.signedIn(c); err != nil {
+		t.Fatal(err)
+	}
+	unsetClock(t)
+	d.streamStarted(ss[0])
+	d.bg.Wait()
+	if got := n.reported(); len(got) != 0 || len(d.outbox()) != 0 {
+		t.Fatalf("clock unset: sent %q, outbox %+v", got, d.outbox())
+	}
+	clock = time.Now
+	d.streamStarted(ss[1])
+	d.bg.Wait()
+	if got := n.reported(); len(got) != 1 || !strings.HasPrefix(got[0], "played what2 ") {
+		t.Fatalf("clock set: sent %q", got)
+	}
+}

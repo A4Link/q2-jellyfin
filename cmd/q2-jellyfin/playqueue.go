@@ -17,7 +17,7 @@ import (
 // Now Playing's ⋯ (q2app's more=npqueue, Q2 Pod's card-app-more) is the play queue: the songs the
 // latest Play handed the firmware, the one playing marked; pressing one plays the
 // same queue from it, as a Play does. Each start keeps its queue in /tmp/q2-jellyfin.playq: the URL
-// queue's lines (up to 100 songs before the one pressed and 400 from it on). It holds the songs as the
+// queue's lines (up to 100 songs before the one pressed and 400 after it). It holds the songs as the
 // server listed them, no URL and no token, so the page needs no server, and an app closed and
 // opened again still shows it; /tmp goes at power-off, and Sign Out removes it.
 //
